@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI entrypoint for enterprise-manual-ops."""
+"""Unified CLI entrypoint for manual-ops."""
 
 from __future__ import annotations
 
@@ -704,7 +704,7 @@ def _cmd_release_export(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="manual_ops.py",
-        description="Deterministic CLI for enterprise-manual-ops.",
+        description="Deterministic CLI for manual-ops.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

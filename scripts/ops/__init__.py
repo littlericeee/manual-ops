@@ -1,4 +1,4 @@
-"""Shared constants and exit codes for enterprise-manual-ops CLI."""
+"""Shared constants and exit codes for manual-ops CLI."""
 
 CONTRACT_VERSION = "1.0.0"
 

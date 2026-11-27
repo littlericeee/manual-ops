@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://enterprise-manual-ops.local/contracts/release.schema.json",
+  "$id": "https://manual-ops.local/contracts/release.schema.json",
   "title": "Immutable Release Manifest Contract",
   "type": "object",
   "additionalProperties": false,

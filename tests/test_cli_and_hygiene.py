@@ -63,6 +63,7 @@ class CliAndHygieneTests(unittest.TestCase):
         # Unbound: user-prompt emits guardrail reminder, post-write reminds, stop stays silent
         unbound_prompt = self._run_cli("hook", "user-prompt")
         self.assertEqual(unbound_prompt.returncode, EXIT_OK)
+        self.assertIn("[manual-ops]", unbound_prompt.stdout)
         self.assertIn("MANUAL_OPS_WORKSPACE", unbound_prompt.stdout)
         unbound_stop = self._run_cli("hook", "stop")
         self.assertEqual(unbound_stop.returncode, EXIT_OK)
