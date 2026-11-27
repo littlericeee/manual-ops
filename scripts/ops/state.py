@@ -273,6 +273,12 @@ def upsert_operation(workspace_dir: Path, op_doc: dict[str, Any]) -> dict[str, A
     return json.loads(_json(op_doc))
 
 
+def get_operation(workspace_dir: Path, operation_id: str) -> dict[str, Any] | None:
+    with _transaction(workspace_dir) as db:
+        row = db.execute("SELECT document FROM operations WHERE operation_id=?", (operation_id,)).fetchone()
+        return json.loads(row["document"]) if row is not None else None
+
+
 def claim_next_operation(
     workspace_dir: Path, scope_id: str | None = None, module_id: str | None = None,
 ) -> dict[str, Any] | None:
@@ -352,26 +358,69 @@ def _coverage(db: sqlite3.Connection, scope_id: str | None = None) -> dict[str, 
         )
     ]
     total = len(operations)
+    declared_modules = scope["modules"] if scope is not None else []
+    ops_by_module: dict[str, list[dict[str, Any]]] = {}
+    observed_module_states: set[tuple[str, str]] = set()
+    for op in operations:
+        ops_by_module.setdefault(op["module_id"], []).append(op)
+        observed_module_states.add((op["module_id"], op["page_state"]))
+
+    registered_modules: list[str] = []
+    unregistered_modules: list[str] = []
+    missing_expected_page_states: list[dict[str, str]] = []
+    module_coverage: dict[str, dict[str, Any]] = {}
+
+    for mod in declared_modules:
+        mod_id = mod["module_id"]
+        mod_ops = ops_by_module.get(mod_id, [])
+        if mod_ops:
+            registered_modules.append(mod_id)
+        else:
+            unregistered_modules.append(mod_id)
+        mod_missing_states = [
+            ps for ps in mod["expected_page_states"] if (mod_id, ps) not in observed_module_states
+        ]
+        for ps in mod_missing_states:
+            missing_expected_page_states.append({"module_id": mod_id, "page_state": ps})
+        module_coverage[mod_id] = {
+            "total_operations": len(mod_ops),
+            "completed_operations": sum(op["task_status"] == "completed" for op in mod_ops),
+            "registered": bool(mod_ops),
+            "missing_expected_page_states": mod_missing_states,
+        }
+
+    denominator = total + len(missing_expected_page_states)
     result: dict[str, Any] = {
         "scope_id": scope["scope_id"] if scope else None,
         "scope_version": scope["scope_version"] if scope else None,
         "navigation_discovery": scope["navigation_discovery"] if scope else "not_started",
+        "declared_modules_count": len(declared_modules),
+        "registered_modules_count": len(registered_modules),
+        "unregistered_modules": unregistered_modules,
+        "missing_expected_page_states": missing_expected_page_states,
+        "module_coverage": module_coverage,
         "total_operations": total,
+        "denominator_operations": denominator,
     }
     for status in ("completed", "in_progress", "pending", "blocked", "not_applicable"):
         result[f"{status}_operations"] = sum(op["task_status"] == status for op in operations)
     for level in ("ui_observed", "outcome_verified"):
         result[f"{level}_operations"] = sum(op["verification_level"] == level for op in operations)
     result["unresolved_gaps"] = sum(len(op["gaps"]) for op in operations)
-    # Rates use all operation units, including blocked/pending/not_applicable.
+    # Rates use all operation units plus undeclared/missing expected page states in declared modules.
     result["page_inspection_rate"] = (
-        (result["ui_observed_operations"] + result["outcome_verified_operations"]) / total if total else 0.0
+        (result["ui_observed_operations"] + result["outcome_verified_operations"]) / denominator
+        if denominator else 0.0
     )
-    result["outcome_verification_rate"] = result["outcome_verified_operations"] / total if total else 0.0
-    result["system_completion_pct"] = (
-        (100.0 * result["completed_operations"] / total if total else 0.0)
-        if result["navigation_discovery"] == "complete" else None
+    result["outcome_verification_rate"] = (
+        result["outcome_verified_operations"] / denominator if denominator else 0.0
     )
+    if result["navigation_discovery"] != "complete" or unregistered_modules:
+        result["system_completion_pct"] = None
+    else:
+        result["system_completion_pct"] = (
+            100.0 * result["completed_operations"] / denominator if denominator else 0.0
+        )
     return result
 
 

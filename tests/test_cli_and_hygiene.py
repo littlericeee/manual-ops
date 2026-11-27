@@ -59,14 +59,20 @@ class CliAndHygieneTests(unittest.TestCase):
             self.assertEqual(bad.returncode, EXIT_CONTRACT)
             self.assertIn("SCOPE_READ_ONLY_WRITE_ACTION", bad.stderr)
 
-    def test_hook_cli_silent_without_workspace_and_reminds_with_workspace(self) -> None:
-        silent = self._run_cli("hook", "user-prompt")
-        self.assertEqual(silent.returncode, EXIT_OK)
-        self.assertEqual(silent.stdout.strip(), "")
+    def test_hook_cli_resolution_fallback_env_cwd_and_flag(self) -> None:
+        # Unbound: user-prompt emits guardrail reminder, post-write reminds, stop stays silent
+        unbound_prompt = self._run_cli("hook", "user-prompt")
+        self.assertEqual(unbound_prompt.returncode, EXIT_OK)
+        self.assertIn("MANUAL_OPS_WORKSPACE", unbound_prompt.stdout)
+        unbound_stop = self._run_cli("hook", "stop")
+        self.assertEqual(unbound_stop.returncode, EXIT_OK)
+        self.assertEqual(unbound_stop.stdout.strip(), "")
 
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             (ws / "progress-summary.md").write_text("OP-000001 in_progress\n", encoding="utf-8")
+
+            # Explicit --workspace
             r1 = self._run_cli("hook", "user-prompt", "--workspace", str(ws))
             self.assertEqual(r1.returncode, EXIT_OK)
             self.assertIn("OP-000001 in_progress", r1.stdout)
@@ -78,6 +84,29 @@ class CliAndHygieneTests(unittest.TestCase):
             r3 = self._run_cli("hook", "stop", "--workspace", str(ws))
             self.assertEqual(r3.returncode, EXIT_OK)
             self.assertIn("pending/in_progress", r3.stdout)
+
+            # Automatic binding via MANUAL_OPS_WORKSPACE env var (matches SKILL.md hooks)
+            env_res = subprocess.run(
+                [sys.executable, str(CLI_PATH), "hook", "stop"],
+                cwd=str(REPO_ROOT),
+                env={**dict(__import__("os").environ), "MANUAL_OPS_WORKSPACE": str(ws)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(env_res.returncode, EXIT_OK)
+            self.assertIn("pending/in_progress", env_res.stdout)
+
+            # Automatic binding via cwd when running inside external workspace
+            cwd_res = subprocess.run(
+                [sys.executable, str(CLI_PATH), "hook", "user-prompt"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(cwd_res.returncode, EXIT_OK)
+            self.assertIn("OP-000001 in_progress", cwd_res.stdout)
 
     def test_sanitize_check_clean_on_repo_and_flags_dirty_temp_dir(self) -> None:
         clean = self._run_cli("sanitize-check", str(REPO_ROOT))

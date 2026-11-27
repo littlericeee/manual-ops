@@ -8,14 +8,28 @@ import importlib.util
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 from typing import Any
 from urllib.parse import urlsplit
 
 from ops import CONTRACT_VERSION, EXIT_CAPABILITY, EXIT_INTEGRITY, EXIT_POLICY
-from ops.contracts import validate_document
+from ops.contracts import WRITE_ACTIONS, validate_document
 from ops.images import ImageIntegrityError, ensure_workspace_relative, verify_png_image
 from ops.policy import PolicyDecision, evaluate_action
+
+LIVE_EVIDENCE_TYPES = frozenset({"visible_ui", "observed_action"})
+MUTATING_HTTP_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_WRITE_INTENT_RE = re.compile(
+    r"(?:^|[\s_\-/])(submit|save|create|delete|remove|approve|reject|confirm|export|import)(?:$|[\s_\-/])"
+    r"|提交|保存|新增|创建|删除|审批|驳回|确认|导出|导入",
+    re.IGNORECASE,
+)
+_SAFE_CONTROL_RE = re.compile(
+    r"(?:^|[\s_\-/])(cancel|close|query|search|filter|reset|tab|detail|view|inspect)(?:$|[\s_\-/])"
+    r"|取消|关闭|查询|筛选|重置|详情|查看",
+    re.IGNORECASE,
+)
 
 
 class CaptureError(Exception):
@@ -50,6 +64,92 @@ def _enforce_policy(scope: dict[str, Any] | None, action_category: str, requires
         decision = evaluate_action(scope, action_category=action_category, requires_write=requires_write)
         if not decision.allowed:
             raise CapturePolicyError(decision)
+
+
+def _enforce_operation_alignment(
+    scope: dict[str, Any] | None,
+    operation: dict[str, Any] | None,
+    action_category: str,
+    requires_write: bool,
+) -> tuple[str, bool]:
+    if operation is None:
+        return action_category, requires_write
+    op_cat = str(operation.get("action_category", action_category))
+    op_write = bool(operation.get("requires_write", False)) or op_cat in WRITE_ACTIONS
+    caller_write = bool(requires_write) or action_category in WRITE_ACTIONS
+    if op_write and not caller_write:
+        decision = PolicyDecision(
+            allowed=False,
+            exit_code=EXIT_POLICY,
+            reason=(
+                f"Operation {operation.get('operation_id')} is classified as write "
+                f"(action_category={op_cat!r}); caller cannot downgrade it to {action_category!r}."
+            ),
+            blocker_suggestion={
+                "type": "authorization",
+                "reason": f"Attempted to downgrade write operation {operation.get('operation_id')} to read-only capture.",
+                "attempts": [],
+                "resume_when": "Execute with matching write classification under an authorized controlled_write scope.",
+            },
+            gap_suggestion=f"Write operation {operation.get('operation_id')} cannot be captured as read-only.",
+        )
+        raise CapturePolicyError(decision)
+    effective_cat = op_cat if op_write else action_category
+    effective_write = op_write or caller_write
+    _enforce_policy(scope, effective_cat, effective_write)
+    return effective_cat, effective_write
+
+
+def _is_read_only_guarded(scope: dict[str, Any] | None, action_category: str, requires_write: bool) -> bool:
+    if scope is None:
+        return False
+    return scope.get("access_mode") == "read_only" or (
+        not requires_write and action_category not in WRITE_ACTIONS
+    )
+
+
+def _guard_click_element(locator: Any, selector: str) -> None:
+    if not hasattr(locator, "evaluate"):
+        return
+    try:
+        meta = locator.evaluate(
+            """(el) => ({
+                tag: (el.tagName || '').toLowerCase(),
+                type: (el.getAttribute && (el.getAttribute('type') || '') || '').toLowerCase(),
+                text: (el.innerText || el.textContent || '').trim(),
+                aria: (el.getAttribute && (el.getAttribute('aria-label') || '') || '').trim(),
+                testid: (el.getAttribute && (el.getAttribute('data-testid') || '') || '').trim(),
+                action: (el.getAttribute && (el.getAttribute('data-action') || '') || '').trim(),
+                name: (el.getAttribute && (el.getAttribute('name') || '') || '').trim(),
+                id: (el.id || '').trim()
+            })"""
+        )
+    except Exception:
+        return
+    if not isinstance(meta, dict):
+        return
+    is_submit = meta.get("type") == "submit"
+    combined = " ".join(
+        str(meta.get(k, "")) for k in ("text", "aria", "testid", "action", "name", "id")
+    ).strip()
+    looks_write = bool(_WRITE_INTENT_RE.search(combined)) and not bool(_SAFE_CONTROL_RE.search(combined))
+    if is_submit or looks_write:
+        decision = PolicyDecision(
+            allowed=False,
+            exit_code=EXIT_POLICY,
+            reason=(
+                f"Read-only guard blocked clicking write-intent control {selector!r} "
+                f"(type={meta.get('type')!r}, text={meta.get('text')!r})."
+            ),
+            blocker_suggestion={
+                "type": "authorization",
+                "reason": f"Read-only guard blocked clicking write-intent control {selector!r}.",
+                "attempts": [],
+                "resume_when": "Explicit controlled_write authorization is granted in active scope.",
+            },
+            gap_suggestion=f"Read-only guard blocked clicking write-intent control {selector!r}.",
+        )
+        raise CapturePolicyError(decision)
 
 
 def _output_path(workspace_dir: Path, path: Path) -> tuple[Path, str]:
@@ -123,6 +223,7 @@ def capture_from_page(
     scope: dict[str, Any] | None = None,
     action_category: str = "query",
     requires_write: bool = False,
+    action_executed: bool = False,
 ) -> dict[str, Any]:
     """Capture and measure through the same supplied synchronous Page.
 
@@ -130,6 +231,14 @@ def capture_from_page(
     Callers must serialize writers to each raw destination path.
     """
     _enforce_policy(scope, action_category, requires_write)
+    if evidence_type not in LIVE_EVIDENCE_TYPES:
+        raise CaptureError(
+            f"Live browser capture only supports evidence_type in {sorted(LIVE_EVIDENCE_TYPES)}, got {evidence_type!r}."
+        )
+    if evidence_type == "observed_action" and not action_executed:
+        raise CaptureError(
+            "evidence_type='observed_action' requires an executed UI action in the same session."
+        )
     output, relative_output = _output_path(workspace_dir, output_raw_path)
     viewport = deepcopy(viewport)
     _validate_viewport(viewport)
@@ -224,15 +333,28 @@ def capture_live_url(
     headless: bool = True,
     click_selectors: list[str] | None = None,
     scope: dict[str, Any] | None = None,
+    operation: dict[str, Any] | None = None,
     action_category: str = "query",
     requires_write: bool = False,
 ) -> dict[str, Any]:
     """Launch an isolated context or an explicitly supplied capture profile.
 
-    The caller classifies every requested click under the supplied action policy.
+    Enforces scope policy, registered operation alignment, read-only DOM/HTTP guards,
+    and requires an actual executed action before minting observed_action evidence.
     No cookie database or browser storage file is read by this module.
     """
+    action_category, requires_write = _enforce_operation_alignment(
+        scope, operation, action_category, requires_write
+    )
     _enforce_policy(scope, action_category, requires_write)
+    if evidence_type not in LIVE_EVIDENCE_TYPES:
+        raise CaptureError(
+            f"Live browser capture only supports evidence_type in {sorted(LIVE_EVIDENCE_TYPES)}, got {evidence_type!r}."
+        )
+    if evidence_type == "observed_action" and not click_selectors:
+        raise CaptureError(
+            "evidence_type='observed_action' requires at least one click_selector executed in the same session."
+        )
     if not has_playwright():
         raise MissingCapabilityError("Playwright is required for live capture.")
     try:
@@ -248,6 +370,25 @@ def capture_live_url(
         launch_options["args"] = ["--no-proxy-server"]
     context_options = {"viewport": {"width": viewport_width, "height": viewport_height},
                        "device_scale_factor": device_scale_factor}
+    read_only_guard = _is_read_only_guarded(scope, action_category, requires_write)
+    blocked_requests: list[str] = []
+
+    def _check_blocked_requests() -> None:
+        if blocked_requests:
+            decision = PolicyDecision(
+                allowed=False,
+                exit_code=EXIT_POLICY,
+                reason=f"Read-only guard aborted mutating HTTP request(s): {', '.join(blocked_requests)}",
+                blocker_suggestion={
+                    "type": "authorization",
+                    "reason": f"Mutating HTTP request blocked under read-only guard: {blocked_requests[0]}",
+                    "attempts": [],
+                    "resume_when": "Explicit controlled_write authorization is granted in active scope.",
+                },
+                gap_suggestion=f"Read-only guard aborted mutating request: {blocked_requests[0]}",
+            )
+            raise CapturePolicyError(decision)
+
     try:
         with sync_playwright() as driver:
             browser = None
@@ -259,17 +400,35 @@ def capture_live_url(
                 else:
                     browser = driver.chromium.launch(**launch_options)
                     context = browser.new_context(**context_options)
+                if read_only_guard and hasattr(context, "route"):
+                    def _route_guard(route: Any) -> None:
+                        method = str(route.request.method).upper()
+                        if method in MUTATING_HTTP_METHODS:
+                            blocked_requests.append(f"{method} {route.request.url}")
+                            route.abort()
+                        else:
+                            route.continue_()
+
+                    context.route("**/*", _route_guard)
                 page = context.new_page()
                 page.goto(url, wait_until="networkidle")
+                _check_blocked_requests()
+                executed_actions = False
                 for selector in click_selectors or []:
-                    page.locator(selector).first.click()
+                    locator = page.locator(selector).first
+                    if read_only_guard:
+                        _guard_click_element(locator, selector)
+                    locator.click()
                     page.wait_for_timeout(120)
+                    _check_blocked_requests()
+                    executed_actions = True
                 return capture_from_page(
                     page, workspace_dir, url=None, output_raw_path=output_raw_path, selectors=selectors,
                     evidence_id=evidence_id, capture_id=capture_id, session_id=session_id,
                     page_id=page_id, operation_id=operation_id, evidence_type=evidence_type,
                     supports_claim=supports_claim, viewport=viewport, scope=scope,
                     action_category=action_category, requires_write=requires_write,
+                    action_executed=executed_actions,
                 )
             finally:
                 try:

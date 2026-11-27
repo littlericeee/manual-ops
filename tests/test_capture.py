@@ -355,6 +355,33 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual("browser closed" in events, not persistent)
                 self.assertEqual(events[-1], "driver closed")
 
+    def test_observed_action_requires_executed_action_and_rejects_non_live_types(self) -> None:
+        with self.assertRaisesRegex(CaptureError, "observed_action"):
+            self.capture(evidence_type="observed_action")
+        with self.assertRaisesRegex(CaptureError, "external_doc"):
+            self.capture(evidence_type="external_doc")
+        doc = self.capture(evidence_type="observed_action", action_executed=True)
+        self.assertEqual(doc["evidence_type"], "observed_action")
+
+        with self.assertRaisesRegex(CaptureError, "click_selector"):
+            capture_live_url(
+                self.workspace, url="http://127.0.0.1/demo", output_raw_path=self.output,
+                selectors=SELECTORS, evidence_type="observed_action", click_selectors=None, **IDS,
+            )
+
+    def test_operation_write_classification_cannot_be_downgraded(self) -> None:
+        write_op = {
+            "operation_id": "OP-000001",
+            "action_category": "create",
+            "requires_write": True,
+        }
+        with self.assertRaises(CapturePolicyError):
+            capture_live_url(
+                self.workspace, url="http://127.0.0.1/demo", output_raw_path=self.output,
+                selectors=SELECTORS, scope=make_scope(), operation=write_op,
+                action_category="query", requires_write=False, **IDS,
+            )
+
 
 @unittest.skipUnless(has_playwright(), "playwright not installed")
 class LiveCaptureTests(unittest.TestCase):
@@ -380,6 +407,23 @@ class LiveCaptureTests(unittest.TestCase):
                 updated = attach_derived_image(doc, entry)
                 self.assertEqual(validate_document("evidence", updated), [])
                 self.assertEqual(entry["parent_sha256"], doc["raw_image"]["sha256"])
+
+                # Read-only DOM guard allows opening create modal to inspect fields,
+                # but blocks clicking the Submit button even if caller lies action_category="query"
+                with self.assertRaises(CapturePolicyError):
+                    capture_live_url(
+                        workspace, url=f"http://127.0.0.1:{server.server_port}/",
+                        output_raw_path=workspace / "blocked.png",
+                        selectors=SELECTORS,
+                        click_selectors=[
+                            "[data-testid='btn-new-limit']",
+                            "[data-testid='btn-submit-create']",
+                        ],
+                        scope=make_scope(),
+                        action_category="query",
+                        requires_write=False,
+                        **IDS,
+                    )
         finally:
             server.shutdown()
             server.server_close()

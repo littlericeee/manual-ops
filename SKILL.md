@@ -25,7 +25,7 @@ Use this skill to turn exhaustive exploration of a complex B2B web application i
 
 - **Vendored exploration baseline**: Read and apply [vendor/skills/app-docs/SKILL.md](vendor/skills/app-docs/SKILL.md) for route discovery, viewport preparation, and clear end-user writing.
 - **What this skill adds**: Enterprise production guardrails and deterministic tooling (`scripts/manual_ops.py`) for cross-session recovery, strict read-only safety, honest gap tracking, field-level DOM bounding-box callouts, section-level incremental DOCX assembly, and immutable release switching.
-- **Lifecycle Hooks fallback**: Hosts that support `hooks` frontmatter run `scripts/manual_ops.py hook <event>` automatically. On hosts without hook support, invoke `python3 scripts/manual_ops.py hook user-prompt --workspace <dir>` at session start and `stop` before closing.
+- **Lifecycle Hooks fallback**: Hosts that support `hooks` frontmatter run `scripts/manual_ops.py hook <event>` automatically. Workspace binding resolves `--workspace`, then `MANUAL_OPS_WORKSPACE`, then current working directory (`state.sqlite` / `progress-summary.md`). Export `MANUAL_OPS_WORKSPACE=/path/to/external-workspace` (or run inside the workspace) so automatic hooks report live progress; on hosts without hook support, invoke `python3 scripts/manual_ops.py hook user-prompt --workspace <dir>` at session start and `stop` before closing.
 
 ## Non-Negotiable Rules
 

@@ -42,6 +42,7 @@ from ops.state import (  # noqa: E402
     claim_next_operation,
     compute_coverage,
     get_active_scope,
+    get_operation,
     init_workspace,
     next_id,
     record_operation_outcome,
@@ -311,9 +312,11 @@ def _cmd_capture_live(args: argparse.Namespace) -> int:
         return code
 
     scope = None
+    operation = None
     if (ws / "state.sqlite").is_file():
         try:
             scope = get_active_scope(ws)
+            operation = get_operation(ws, args.operation_id)
         except StateError as exc:
             return _handle_state_error(exc)
 
@@ -350,6 +353,7 @@ def _cmd_capture_live(args: argparse.Namespace) -> int:
             profile_dir=Path(args.profile_dir) if args.profile_dir else None,
             click_selectors=args.click,
             scope=scope,
+            operation=operation,
             action_category=args.action_category,
             requires_write=args.requires_write,
         )

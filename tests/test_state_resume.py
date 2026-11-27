@@ -252,7 +252,10 @@ class StateTests(unittest.TestCase):
                                       evaluate_action(scope, action_category="query", requires_write=False))
 
     def test_coverage_keeps_blocked_pending_and_na_in_denominator(self):
-        self.scope()
+        self.scope(modules=[{
+            "module_id": "MOD-0001", "title": "Risk Management",
+            "entry_routes": ["#/risk/limits"], "expected_page_states": ["list"],
+        }])
         state.register_evidence(self.workspace, make_evidence())
         self.operation(task_status="completed", verification_level="ui_observed", evidence_ids=["EV-000001"])
         self.operation(operation_id="OP-000002", task_status="completed",
@@ -266,6 +269,7 @@ class StateTests(unittest.TestCase):
         self.operation(operation_id="OP-000006", task_status="not_applicable", na_reason="Unavailable")
         coverage = state.compute_coverage(self.workspace)
         self.assertEqual(coverage["total_operations"], 6)
+        self.assertEqual(coverage["denominator_operations"], 6)
         for field, expected in {"completed_operations": 2, "in_progress_operations": 1,
                                 "pending_operations": 1, "blocked_operations": 1,
                                 "not_applicable_operations": 1, "ui_observed_operations": 1,
@@ -279,7 +283,13 @@ class StateTests(unittest.TestCase):
         empty = state.compute_coverage(self.workspace)
         self.assertEqual(empty["total_operations"], 0)
         self.assertIsNone(empty["system_completion_pct"])
-        self.scope(navigation_discovery="complete")
+        self.scope(
+            navigation_discovery="complete",
+            modules=[{
+                "module_id": "MOD-0001", "title": "Risk Management",
+                "entry_routes": ["#/risk/limits"], "expected_page_states": ["list"],
+            }],
+        )
         self.operation(task_status="completed")
         self.assertEqual(state.compute_coverage(self.workspace)["system_completion_pct"], 100.0)
         self.scope(scope_version=2, navigation_discovery="not_started")
@@ -288,7 +298,52 @@ class StateTests(unittest.TestCase):
         self.operation(operation_id="OP-000002", scope_version=2)
         self.scope(scope_id="SCP-0002", navigation_discovery="complete")
         self.assertEqual(state.compute_coverage(self.workspace)["total_operations"], 0)
+        self.assertIsNone(state.compute_coverage(self.workspace)["system_completion_pct"])
         self.assertEqual(state.compute_coverage(self.workspace, "SCP-0001")["total_operations"], 1)
+
+    def test_coverage_counts_unregistered_modules_and_missing_expected_page_states(self):
+        self.scope(
+            navigation_discovery="complete",
+            modules=[
+                {
+                    "module_id": "MOD-0001", "title": "Limits",
+                    "entry_routes": ["#/risk/limits"], "expected_page_states": ["list"],
+                },
+                {
+                    "module_id": "MOD-0002", "title": "Alerts",
+                    "entry_routes": ["#/risk/alerts"], "expected_page_states": ["list", "detail"],
+                },
+            ],
+        )
+        state.register_evidence(self.workspace, make_evidence())
+        self.operation(
+            operation_id="OP-000001", module_id="MOD-0001", page_state="list",
+            task_status="completed", verification_level="ui_observed", evidence_ids=["EV-000001"],
+        )
+        cov1 = state.compute_coverage(self.workspace)
+        self.assertEqual(cov1["unregistered_modules"], ["MOD-0002"])
+        self.assertEqual(cov1["denominator_operations"], 3)
+        self.assertIsNone(cov1["system_completion_pct"])
+        self.assertAlmostEqual(cov1["page_inspection_rate"], 1 / 3)
+
+        # Registering only "list" for MOD-0002 leaves "detail" missing -> cannot be 100%
+        self.operation(
+            operation_id="OP-000002", module_id="MOD-0002", page_id="PG-000002", page_state="list",
+            task_status="completed", verification_level="ui_observed", evidence_ids=["EV-000001"],
+        )
+        cov2 = state.compute_coverage(self.workspace)
+        self.assertEqual(cov2["unregistered_modules"], [])
+        self.assertEqual(len(cov2["missing_expected_page_states"]), 1)
+        self.assertAlmostEqual(cov2["system_completion_pct"], 200.0 / 3.0)
+
+        # Completing the remaining expected page state brings completion to 100%
+        self.operation(
+            operation_id="OP-000003", module_id="MOD-0002", page_id="PG-000003", page_state="detail",
+            task_status="completed", verification_level="ui_observed", evidence_ids=["EV-000001"],
+        )
+        cov3 = state.compute_coverage(self.workspace)
+        self.assertEqual(cov3["missing_expected_page_states"], [])
+        self.assertEqual(cov3["system_completion_pct"], 100.0)
 
     def test_recovery_blocks_interrupted_write_and_never_requeues(self):
         self.scope(access_mode="controlled_write", allowed_actions=["create"], forbidden_actions=[])
