@@ -1,6 +1,6 @@
 ---
-name: enterprise-manual-ops
-description: "Production workflow and deterministic CLI guardrails for generating, verifying, and releasing editable user manuals for complex B2B web systems. Built on vendored app-docs with operation-level checkpoints, read-only boundaries, field-level DOM red-box annotation, and section-based incremental DOCX assembly."
+name: manual-ops
+description: "Production workflow and deterministic CLI guardrails for generating, verifying, and releasing editable user manuals for complex web applications. Built on vendored app-docs with operation-level checkpoints, read-only boundaries, field-level DOM red-box annotation, optional module PRD context, and section-based incremental DOCX assembly."
 hooks:
   UserPromptSubmit:
     - hooks:
@@ -17,9 +17,9 @@ hooks:
           command: "python3 scripts/manual_ops.py hook stop || true"
 ---
 
-# Enterprise Manual Ops
+# Manual Ops
 
-Use this skill to turn exhaustive exploration of a complex B2B web application into an auditable, editable user manual delivered per business section (e.g., Risk Management, Order Entry, Reference Data).
+Use this skill to turn exhaustive exploration of a complex web application into an auditable, editable user manual delivered per business section (e.g., Risk Management, Order Entry, Reference Data, Admin Settings).
 
 ## Upstream Foundation & Composition
 
