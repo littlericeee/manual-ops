@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise-manual-ops.local/contracts/qa.schema.json",
+  "title": "Rendered Layout QA Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "qa_id",
+    "release_id",
+    "artifact_path",
+    "artifact_sha256",
+    "renderer",
+    "page_count",
+    "verdict",
+    "pages",
+    "checked_at"
+  ],
+  "properties": {
+    "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
+    "qa_id": { "$ref": "common.schema.json#/$defs/qa_id" },
+    "release_id": { "$ref": "common.schema.json#/$defs/release_id" },
+    "artifact_path": { "$ref": "common.schema.json#/$defs/rel_posix_path" },
+    "artifact_sha256": { "$ref": "common.schema.json#/$defs/sha256" },
+    "renderer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["engine", "version", "os_platform", "fonts_note"],
+      "properties": {
+        "engine": { "type": "string", "minLength": 1 },
+        "version": {
+          "anyOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "null" }
+          ]
+        },
+        "os_platform": { "type": "string", "minLength": 1 },
+        "fonts_note": {
+          "anyOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "page_count": { "type": "integer", "minimum": 0 },
+    "verdict": { "$ref": "common.schema.json#/$defs/qa_verdict" },
+    "pages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["page_number", "rendered_image_path", "status", "notes"],
+        "properties": {
+          "page_number": { "type": "integer", "minimum": 1 },
+          "rendered_image_path": {
+            "anyOf": [
+              { "$ref": "common.schema.json#/$defs/rel_posix_path" },
+              { "type": "null" }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pass", "fail", "skipped"]
+          },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "checked_at": { "$ref": "common.schema.json#/$defs/iso_datetime" }
+  }
+}

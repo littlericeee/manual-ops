@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise-manual-ops.local/contracts/evidence.schema.json",
+  "title": "Evidence Record Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "evidence_id",
+    "capture_id",
+    "session_id",
+    "page_id",
+    "operation_id",
+    "captured_at",
+    "evidence_type",
+    "supports_claim",
+    "scale_mode",
+    "viewport",
+    "raw_image",
+    "derived_images",
+    "dom_boxes",
+    "status",
+    "superseded_by"
+  ],
+  "properties": {
+    "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
+    "evidence_id": { "$ref": "common.schema.json#/$defs/evidence_id" },
+    "capture_id": { "$ref": "common.schema.json#/$defs/capture_id" },
+    "session_id": { "type": "string", "minLength": 1 },
+    "page_id": { "$ref": "common.schema.json#/$defs/page_id" },
+    "operation_id": { "$ref": "common.schema.json#/$defs/operation_id" },
+    "captured_at": { "$ref": "common.schema.json#/$defs/iso_datetime" },
+    "evidence_type": { "$ref": "common.schema.json#/$defs/evidence_type" },
+    "supports_claim": { "type": "string", "minLength": 1 },
+    "scale_mode": { "type": "string", "enum": ["css", "device"] },
+    "viewport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "device_scale_factor"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "device_scale_factor": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "raw_image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "width", "height"],
+      "properties": {
+        "path": { "$ref": "common.schema.json#/$defs/rel_posix_path" },
+        "sha256": { "$ref": "common.schema.json#/$defs/sha256" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "derived_images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "path",
+          "sha256",
+          "parent_sha256",
+          "redactions",
+          "crop",
+          "annotations",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["redacted", "cropped", "annotated"]
+          },
+          "path": { "$ref": "common.schema.json#/$defs/rel_posix_path" },
+          "sha256": { "$ref": "common.schema.json#/$defs/sha256" },
+          "parent_sha256": { "$ref": "common.schema.json#/$defs/sha256" },
+          "redactions": {
+            "type": "array",
+            "items": { "$ref": "common.schema.json#/$defs/bbox_css" }
+          },
+          "crop": {
+            "anyOf": [
+              { "$ref": "common.schema.json#/$defs/bbox_css" },
+              { "type": "null" }
+            ]
+          },
+          "annotations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["bbox", "label", "stroke_px"],
+              "properties": {
+                "bbox": { "$ref": "common.schema.json#/$defs/bbox_css" },
+                "label": { "type": "string", "minLength": 1 },
+                "stroke_px": { "type": "integer", "minimum": 2, "maximum": 3 }
+              }
+            }
+          },
+          "width": { "type": "integer", "minimum": 1 },
+          "height": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "dom_boxes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["selector", "label", "bbox", "stability_verified"],
+        "properties": {
+          "selector": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "bbox": { "$ref": "common.schema.json#/$defs/bbox_css" },
+          "stability_verified": { "type": "boolean" }
+        }
+      }
+    },
+    "status": { "type": "string", "enum": ["active", "superseded"] },
+    "superseded_by": {
+      "anyOf": [
+        { "$ref": "common.schema.json#/$defs/evidence_id" },
+        { "type": "null" }
+      ]
+    }
+  }
+}

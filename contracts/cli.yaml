@@ -1,0 +1,107 @@
+contract_version: "1.0.0"
+cli_entrypoint: scripts/manual_ops.py
+
+exit_codes:
+  0: success
+  2: invalid_arguments
+  10: contract_or_semantic_validation_failed
+  11: policy_or_authorization_blocked
+  12: integrity_or_geometry_error
+  13: optional_capability_missing
+  14: sanitization_violation
+
+commands:
+  doctor:
+    status: implemented
+    summary: Probe Python dependencies, optional browser/PDF renderers, and system tools without reading secrets.
+    args:
+      - name: --json
+        type: flag
+        required: false
+        description: Output capability report as JSON.
+
+  validate:
+    status: implemented
+    summary: Validate a JSON artifact against its contract schema and semantic invariants.
+    args:
+      - name: --kind
+        type: option
+        choices: [scope, operation, evidence, qa, release]
+        required: true
+        description: Contract kind to validate against.
+      - name: file
+        type: positional
+        required: true
+        description: Path to JSON document.
+
+  sanitize-check:
+    status: implemented
+    summary: Scan a directory for private IPs, personal local paths, credential patterns, sensitive filenames, and optional blocklist terms.
+    args:
+      - name: target_dir
+        type: positional
+        required: true
+        description: Directory to scan.
+      - name: --blocklist-file
+        type: option
+        required: false
+        description: Optional file containing forbidden terms (one per line).
+
+  hook:
+    status: implemented
+    summary: Emit lightweight lifecycle reminders (progress summary, verification prompt, unclosed operation warnings) without touching secrets.
+    args:
+      - name: event
+        type: positional
+        choices: [user-prompt, post-write, stop]
+        required: true
+        description: Lifecycle hook event name.
+      - name: --workspace
+        type: option
+        required: false
+        description: Optional external workspace directory.
+
+  init:
+    status: planned
+    planned_step: step_2
+    summary: Initialize an external workspace (SQLite state DB, artifacts layout, and templates).
+
+  scope:
+    status: planned
+    planned_step: step_2
+    summary: Register or inspect scope versions and module denominators.
+
+  state:
+    status: planned
+    planned_step: step_2
+    summary: Claim, update, and recover operation units and export readable progress views.
+
+  policy:
+    status: planned
+    planned_step: step_2
+    summary: Evaluate read-only vs controlled-write authorization before executing UI actions.
+
+  capture:
+    status: planned
+    planned_step: step_3
+    summary: Capture same-session Playwright viewport screenshots and DOM bounding boxes.
+
+  image:
+    status: planned
+    planned_step: step_3
+    summary: Produce field-level red-box annotated images (max 2 boxes, no full-page boxes) with optional on-demand redaction/crop while preserving raw image SHA256.
+
+  doc:
+    status: planned
+    planned_step: step_4
+    summary: Parse constrained Markdown AST, verify evidence claim anchors, and incrementally rebuild complete section-level DOCX candidates as each feature finishes.
+
+  qa:
+    status: planned
+    planned_step: step_5
+    summary: Render DOCX pages via optional external renderers and record page-level QA verdicts.
+
+  release:
+    status: planned
+    planned_step: step_5
+    summary: Finalize immutable release directories and atomically switch current.json pointer.

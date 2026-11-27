@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enterprise-manual-ops.local/contracts/scope.schema.json",
+  "title": "Documentation Scope Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "scope_id",
+    "scope_version",
+    "project_name",
+    "target_system_alias",
+    "access_mode",
+    "role_alias",
+    "authorization_ref",
+    "navigation_discovery",
+    "allowed_actions",
+    "forbidden_actions",
+    "modules",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
+    "scope_id": { "$ref": "common.schema.json#/$defs/scope_id" },
+    "scope_version": { "type": "integer", "minimum": 1 },
+    "project_name": { "type": "string", "minLength": 1 },
+    "target_system_alias": { "type": "string", "minLength": 1 },
+    "access_mode": { "$ref": "common.schema.json#/$defs/access_mode" },
+    "role_alias": { "type": "string", "minLength": 1 },
+    "authorization_ref": {
+      "anyOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "null" }
+      ]
+    },
+    "navigation_discovery": { "$ref": "common.schema.json#/$defs/navigation_discovery" },
+    "allowed_actions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "common.schema.json#/$defs/action_category" }
+    },
+    "forbidden_actions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "common.schema.json#/$defs/action_category" }
+    },
+    "modules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "module_id",
+          "title",
+          "entry_routes",
+          "expected_page_states"
+        ],
+        "properties": {
+          "module_id": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "entry_routes": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "expected_page_states": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "$ref": "common.schema.json#/$defs/page_state_kind" }
+          }
+        }
+      }
+    },
+    "created_at": { "$ref": "common.schema.json#/$defs/iso_datetime" },
+    "updated_at": { "$ref": "common.schema.json#/$defs/iso_datetime" }
+  }
+}
