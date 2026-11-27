@@ -56,6 +56,10 @@
       "type": "string",
       "pattern": "^CLM-[0-9]{6,}$"
     },
+    "prd_id": {
+      "type": "string",
+      "pattern": "^PRD-[0-9]{6,}$"
+    },
     "page_state_kind": {
       "type": "string",
       "enum": [

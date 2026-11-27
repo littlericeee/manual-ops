@@ -41,7 +41,7 @@ Use this skill to turn exhaustive exploration of a complex B2B web application i
 ## Single-Operation Execution Loop
 
 1. **Probe capabilities**: Run `python3 scripts/manual_ops.py doctor --json`.
-2. **Load scope & resume**: Inspect the active `scope` contract and workspace `progress-summary.md` / SQLite checkpoint. Claim one operation unit (`PG-xxxxxx` / `OP-xxxxxx`).
+2. **Load scope & resume**: Inspect the active `scope` contract and workspace `progress-summary.md` / SQLite checkpoint. Claim one operation unit (`PG-xxxxxx` / `OP-xxxxxx`). Check if optional module PRD context exists via `python3 scripts/manual_ops.py prd list --workspace <ws> --module-id <MOD>`; if present, read only relevant sections on demand (`prd read`), and if absent, explore autonomously from the live UI.
 3. **Check authorization**: Evaluate `requires_write` and `action_category` against `scope.allowed_actions`. If forbidden or unknown, record a `gap` / `blocker` and move on.
 4. **Explore & capture same-session**: Follow [vendor/skills/app-docs/SKILL.md](vendor/skills/app-docs/SKILL.md) plus the 6-dimension B2B checklist. Capture viewport screenshot (`scale="css"`) and DOM `bounding_box()` in the same browser session.
 5. **Annotate & persist**: Generate derived field-level red-box images without overwriting `raw_image`. Validate contracts via `python3 scripts/manual_ops.py validate`.

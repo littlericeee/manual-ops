@@ -118,14 +118,29 @@ commands:
         args: [--workspace, --action-category, --requires-write, --unknown-action, --may-autosave, --scope-id, --record-operation-id]
 
   capture:
-    status: planned
-    planned_step: step_3
-    summary: Capture same-session Playwright viewport screenshots and DOM bounding boxes.
+    status: implemented
+    summary: Capture same-session Playwright viewport screenshots (scale="css") and stable DOM bounding boxes (--selector takes SELECTOR LABEL).
+    subcommands:
+      live:
+        args: [--workspace, --url, --output-raw, --selector, --selectors-json, --evidence-id, --capture-id, --session-id, --page-id, --operation-id, --evidence-type, --supports-claim, --viewport-width, --viewport-height, --device-scale-factor, --profile-dir, --click, --action-category, --requires-write, --register, --out-json]
 
   image:
-    status: planned
-    planned_step: step_3
+    status: implemented
     summary: Produce field-level red-box annotated images (max 2 boxes, no full-page boxes) with optional on-demand redaction/crop while preserving raw image SHA256.
+    subcommands:
+      annotate:
+        args: [--workspace, --raw-path, --output-path, --annotations-json, --from-evidence-json, --redactions-json, --crop-json, --pad-px, --stroke-px, --attach-evidence-json]
+
+  prd:
+    status: implemented
+    summary: Optional per-module PRD import, metadata listing, and bounded on-demand section reading (external_doc only).
+    subcommands:
+      import:
+        args: [--workspace, --module-id, --title, --file, --version]
+      list:
+        args: [--workspace, --module-id]
+      read:
+        args: [--workspace, --prd-id, --section-index, --query, --max-chars]
 
   doc:
     status: planned

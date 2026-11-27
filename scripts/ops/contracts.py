@@ -26,6 +26,7 @@ SCHEMA_FILES: dict[str, str] = {
     "scope": "scope.schema.json",
     "operation": "operation.schema.json",
     "evidence": "evidence.schema.json",
+    "prd": "prd.schema.json",
     "qa": "qa.schema.json",
     "release": "release.schema.json",
 }
@@ -347,10 +348,35 @@ def _check_release_semantics(data: dict[str, Any]) -> list[ValidationErrorItem]:
     return errors
 
 
+def _check_prd_semantics(data: dict[str, Any]) -> list[ValidationErrorItem]:
+    errors: list[ValidationErrorItem] = []
+    if data.get("evidence_role") != "external_doc":
+        errors.append(
+            ValidationErrorItem(
+                code="PRD_INVALID_EVIDENCE_ROLE",
+                path="/evidence_role",
+                message="Imported PRD must always carry evidence_role 'external_doc'.",
+            )
+        )
+    sections = data.get("sections", [])
+    for expected_idx, sec in enumerate(sections, start=1):
+        if sec.get("section_index") != expected_idx:
+            errors.append(
+                ValidationErrorItem(
+                    code="PRD_NON_SEQUENTIAL_SECTIONS",
+                    path=f"/sections/{expected_idx - 1}/section_index",
+                    message=f"Expected sequential section_index {expected_idx}, got {sec.get('section_index')}.",
+                )
+            )
+            break
+    return errors
+
+
 _SEMANTIC_CHECKS = {
     "scope": _check_scope_semantics,
     "operation": _check_operation_semantics,
     "evidence": _check_evidence_semantics,
+    "prd": _check_prd_semantics,
     "qa": _check_qa_semantics,
     "release": _check_release_semantics,
 }

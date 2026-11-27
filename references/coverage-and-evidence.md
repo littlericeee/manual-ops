@@ -24,7 +24,7 @@ A single URL in a B2B web app often hosts multiple tabs, nested drawers, and con
 |---|---|---|---|
 | `observed_action` | Live session action executed + observed result | Yes | Yes (if authorized in scope) |
 | `visible_ui` | Rendered UI text/layout/controls observed | Yes | No |
-| `external_doc` | Legacy manual or design doc clue | No | No |
+| `external_doc` | Legacy manual, design doc, or optional imported PRD clue (`references/prd/`) | No | No |
 | `unconfirmed` | Unverified note or open question | No | No |
 
 ## 4. Image Pipeline & Field-Level Red-Box Rules

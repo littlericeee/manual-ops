@@ -13,11 +13,27 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import EXIT_CONTRACT, EXIT_INVALID_ARGS, EXIT_OK, EXIT_POLICY, EXIT_SANITIZE  # noqa: E402
+from ops import (  # noqa: E402
+    EXIT_CAPABILITY,
+    EXIT_CONTRACT,
+    EXIT_INTEGRITY,
+    EXIT_INVALID_ARGS,
+    EXIT_OK,
+    EXIT_POLICY,
+    EXIT_SANITIZE,
+)
+from ops.capture import (  # noqa: E402
+    CaptureError,
+    CapturePolicyError,
+    MissingCapabilityError,
+    capture_live_url,
+)
 from ops.contracts import SCHEMA_FILES, validate_document  # noqa: E402
 from ops.doctor import collect_capabilities  # noqa: E402
 from ops.hooks import VALID_EVENTS, run_hook  # noqa: E402
+from ops.images import ImageIntegrityError, attach_derived_image, process_image_pipeline  # noqa: E402
 from ops.policy import evaluate_action  # noqa: E402
+from ops.prd import PrdError, import_prd, list_prds, read_prd_section  # noqa: E402
 from ops.sanitize import scan_directory  # noqa: E402
 from ops.state import (  # noqa: E402
     ContractValidationError,
@@ -265,6 +281,208 @@ def _cmd_policy_check(args: argparse.Namespace) -> int:
     return decision.exit_code
 
 
+def _parse_selectors(args: argparse.Namespace) -> tuple[list[dict[str, str]] | None, int]:
+    if args.selectors_json:
+        loaded, code = _read_json_file(args.selectors_json)
+        if code != EXIT_OK:
+            return None, code
+        if not isinstance(loaded, list):
+            print("Error: --selectors-json must contain a JSON array.", file=sys.stderr)
+            return None, EXIT_INVALID_ARGS
+        return loaded, EXIT_OK
+
+    selectors: list[dict[str, str]] = []
+    for pair in args.selector or []:
+        if len(pair) != 2:
+            print("Error: --selector requires SELECTOR LABEL.", file=sys.stderr)
+            return None, EXIT_INVALID_ARGS
+        selector, label = pair
+        selectors.append({"selector": selector.strip(), "label": label.strip()})
+    if not selectors:
+        print("Error: provide at least one --selector or --selectors-json.", file=sys.stderr)
+        return None, EXIT_INVALID_ARGS
+    return selectors, EXIT_OK
+
+
+def _cmd_capture_live(args: argparse.Namespace) -> int:
+    ws = Path(args.workspace)
+    selectors, code = _parse_selectors(args)
+    if code != EXIT_OK or selectors is None:
+        return code
+
+    scope = None
+    if (ws / "state.sqlite").is_file():
+        try:
+            scope = get_active_scope(ws)
+        except StateError as exc:
+            return _handle_state_error(exc)
+
+    ev_id = args.evidence_id
+    cap_id = args.capture_id
+    if (ws / "state.sqlite").is_file():
+        try:
+            if not ev_id:
+                ev_id = next_id(ws, "evidence")
+            if not cap_id:
+                cap_id = next_id(ws, "capture")
+        except StateError as exc:
+            return _handle_state_error(exc)
+    if not ev_id or not cap_id:
+        print("Error: --evidence-id and --capture-id are required when workspace is not initialized.", file=sys.stderr)
+        return EXIT_INVALID_ARGS
+
+    try:
+        doc = capture_live_url(
+            ws,
+            url=args.url,
+            output_raw_path=Path(args.output_raw),
+            selectors=selectors,
+            evidence_id=ev_id,
+            capture_id=cap_id,
+            session_id=args.session_id,
+            page_id=args.page_id,
+            operation_id=args.operation_id,
+            evidence_type=args.evidence_type,
+            supports_claim=args.supports_claim,
+            viewport_width=args.viewport_width,
+            viewport_height=args.viewport_height,
+            device_scale_factor=args.device_scale_factor,
+            profile_dir=Path(args.profile_dir) if args.profile_dir else None,
+            click_selectors=args.click,
+            scope=scope,
+            action_category=args.action_category,
+            requires_write=args.requires_write,
+        )
+    except CapturePolicyError as exc:
+        print(f"[CAPTURE_POLICY_BLOCKED] {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    except MissingCapabilityError as exc:
+        print(f"[MISSING_CAPABILITY] {exc}", file=sys.stderr)
+        return EXIT_CAPABILITY
+    except CaptureError as exc:
+        print(f"[CAPTURE_ERROR] {exc}", file=sys.stderr)
+        return EXIT_INTEGRITY
+
+    if args.register:
+        try:
+            register_evidence(ws, doc)
+        except StateError as exc:
+            return _handle_state_error(exc)
+
+    if args.out_json:
+        Path(args.out_json).write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _print_json(doc)
+    return EXIT_OK
+
+
+def _cmd_image_annotate(args: argparse.Namespace) -> int:
+    ws = Path(args.workspace)
+    evidence_doc = None
+    if args.from_evidence_json:
+        evidence_doc, code = _read_json_file(args.from_evidence_json)
+        if code != EXIT_OK:
+            return code
+
+    raw_path_str = args.raw_path
+    if not raw_path_str:
+        if evidence_doc and isinstance(evidence_doc, dict) and "raw_image" in evidence_doc:
+            raw_path_str = str(ws / evidence_doc["raw_image"]["path"])
+        else:
+            print("Error: --raw-path is required unless --from-evidence-json is provided.", file=sys.stderr)
+            return EXIT_INVALID_ARGS
+
+    if args.annotations_json:
+        annotations, code = _read_json_file(args.annotations_json)
+        if code != EXIT_OK:
+            return code
+    elif evidence_doc is not None:
+        annotations = [
+            {"bbox": box["bbox"], "label": box["label"]}
+            for box in evidence_doc.get("dom_boxes", [])
+        ]
+    else:
+        print("Error: provide --annotations-json or --from-evidence-json.", file=sys.stderr)
+        return EXIT_INVALID_ARGS
+
+    redactions = None
+    if args.redactions_json:
+        redactions, code = _read_json_file(args.redactions_json)
+        if code != EXIT_OK:
+            return code
+
+    crop = None
+    if args.crop_json:
+        crop, code = _read_json_file(args.crop_json)
+        if code != EXIT_OK:
+            return code
+
+    try:
+        derived = process_image_pipeline(
+            ws,
+            raw_path=Path(raw_path_str),
+            output_path=Path(args.output_path),
+            annotations=annotations,
+            redactions=redactions,
+            crop=crop,
+            pad_px=args.pad_px,
+            stroke_px=args.stroke_px,
+        )
+        if evidence_doc is not None and args.attach_evidence_json:
+            updated = attach_derived_image(evidence_doc, derived)
+            Path(args.attach_evidence_json).write_text(
+                json.dumps(updated, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+    except ImageIntegrityError as exc:
+        print(f"[IMAGE_INTEGRITY_ERROR] {exc}", file=sys.stderr)
+        return EXIT_INTEGRITY
+
+    _print_json(derived)
+    return EXIT_OK
+
+
+def _cmd_prd_import(args: argparse.Namespace) -> int:
+    try:
+        record = import_prd(
+            Path(args.workspace),
+            module_id=args.module_id,
+            title=args.title,
+            source_file=Path(args.file),
+            doc_version=args.version,
+        )
+    except PrdError as exc:
+        print(f"[PRD_ERROR] {exc}", file=sys.stderr)
+        return EXIT_CONTRACT
+    _print_json(record)
+    return EXIT_OK
+
+
+def _cmd_prd_list(args: argparse.Namespace) -> int:
+    try:
+        items = list_prds(Path(args.workspace), module_id=args.module_id)
+    except PrdError as exc:
+        print(f"[PRD_ERROR] {exc}", file=sys.stderr)
+        return EXIT_CONTRACT
+    _print_json(items)
+    return EXIT_OK
+
+
+def _cmd_prd_read(args: argparse.Namespace) -> int:
+    try:
+        payload = read_prd_section(
+            Path(args.workspace),
+            prd_id=args.prd_id,
+            section_index=args.section_index,
+            query=args.query,
+            max_chars=args.max_chars,
+        )
+    except PrdError as exc:
+        print(f"[PRD_ERROR] {exc}", file=sys.stderr)
+        return EXIT_CONTRACT
+    _print_json(payload)
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="manual_ops.py",
@@ -366,6 +584,80 @@ def build_parser() -> argparse.ArgumentParser:
     p_pol_chk.add_argument("--scope-id", default=None)
     p_pol_chk.add_argument("--record-operation-id", default=None)
     p_pol_chk.set_defaults(func=_cmd_policy_check)
+
+    p_cap = sub.add_parser("capture", help="Capture same-session Playwright screenshots and DOM boxes.")
+    cap_sub = p_cap.add_subparsers(dest="capture_cmd", required=True)
+
+    p_cap_live = cap_sub.add_parser("live", help="Capture a live page via Playwright scale='css'.")
+    p_cap_live.add_argument("--workspace", required=True)
+    p_cap_live.add_argument("--url", required=True)
+    p_cap_live.add_argument("--output-raw", required=True)
+    p_cap_live.add_argument(
+        "--selector",
+        nargs=2,
+        metavar=("SELECTOR", "LABEL"),
+        action="append",
+        default=None,
+        help="CSS/Playwright selector and human label (two arguments).",
+    )
+    p_cap_live.add_argument("--selectors-json", default=None)
+    p_cap_live.add_argument("--evidence-id", default=None)
+    p_cap_live.add_argument("--capture-id", default=None)
+    p_cap_live.add_argument("--session-id", default="cli-session")
+    p_cap_live.add_argument("--page-id", required=True)
+    p_cap_live.add_argument("--operation-id", required=True)
+    p_cap_live.add_argument("--evidence-type", default="visible_ui")
+    p_cap_live.add_argument("--supports-claim", default="Observed UI controls")
+    p_cap_live.add_argument("--viewport-width", type=int, default=1280)
+    p_cap_live.add_argument("--viewport-height", type=int, default=720)
+    p_cap_live.add_argument("--device-scale-factor", type=float, default=1.0)
+    p_cap_live.add_argument("--profile-dir", default=None)
+    p_cap_live.add_argument("--click", action="append", default=None)
+    p_cap_live.add_argument("--action-category", default="query")
+    p_cap_live.add_argument("--requires-write", action="store_true")
+    p_cap_live.add_argument("--register", action="store_true")
+    p_cap_live.add_argument("--out-json", default=None)
+    p_cap_live.set_defaults(func=_cmd_capture_live)
+
+    p_img = sub.add_parser("image", help="Process field-level red-box annotations and optional redaction/crop.")
+    img_sub = p_img.add_subparsers(dest="image_cmd", required=True)
+
+    p_img_ann = img_sub.add_parser("annotate", help="Annotate a raw PNG with field-level red boxes.")
+    p_img_ann.add_argument("--workspace", required=True)
+    p_img_ann.add_argument("--raw-path", default=None)
+    p_img_ann.add_argument("--output-path", required=True)
+    p_img_ann.add_argument("--annotations-json", default=None)
+    p_img_ann.add_argument("--from-evidence-json", default=None)
+    p_img_ann.add_argument("--redactions-json", default=None)
+    p_img_ann.add_argument("--crop-json", default=None)
+    p_img_ann.add_argument("--pad-px", type=int, default=2)
+    p_img_ann.add_argument("--stroke-px", type=int, default=3)
+    p_img_ann.add_argument("--attach-evidence-json", default=None)
+    p_img_ann.set_defaults(func=_cmd_image_annotate)
+
+    p_prd = sub.add_parser("prd", help="Import, list, and boundedly read optional per-module PRDs.")
+    prd_sub = p_prd.add_subparsers(dest="prd_cmd", required=True)
+
+    p_prd_imp = prd_sub.add_parser("import", help="Import an optional module PRD (.md, .txt, or .docx).")
+    p_prd_imp.add_argument("--workspace", required=True)
+    p_prd_imp.add_argument("--module-id", required=True)
+    p_prd_imp.add_argument("--title", required=True)
+    p_prd_imp.add_argument("--file", required=True)
+    p_prd_imp.add_argument("--version", default=None)
+    p_prd_imp.set_defaults(func=_cmd_prd_import)
+
+    p_prd_lst = prd_sub.add_parser("list", help="List imported PRD metadata and section headings.")
+    p_prd_lst.add_argument("--workspace", required=True)
+    p_prd_lst.add_argument("--module-id", default=None)
+    p_prd_lst.set_defaults(func=_cmd_prd_list)
+
+    p_prd_rd = prd_sub.add_parser("read", help="Read bounded sections from an imported PRD on demand.")
+    p_prd_rd.add_argument("--workspace", required=True)
+    p_prd_rd.add_argument("--prd-id", required=True)
+    p_prd_rd.add_argument("--section-index", type=int, default=None)
+    p_prd_rd.add_argument("--query", default=None)
+    p_prd_rd.add_argument("--max-chars", type=int, default=4000)
+    p_prd_rd.set_defaults(func=_cmd_prd_read)
 
     return parser
 
