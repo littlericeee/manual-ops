@@ -2,27 +2,23 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-> Production-grade Agent Skill and deterministic CLI guardrails for turning complex web applications into auditable, editable Word (`.docx`) user manuals — without missing pages, inflating progress, triggering accidental writes, or shipping unverified layouts.
+An Agent Skill and CLI toolset for documenting complex web applications as editable Word (`.docx`) user manuals.
 
 [![CI](https://github.com/OWNER/manual-ops/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
----
+## Why this exists
 
-## Why This Exists
+When you ask a browser agent to explore a multi-module web app and write a user manual, prompts alone tend to fail in the same six places:
 
-Whether you are documenting an internal admin console, a SaaS workspace, a multi-module dashboard, or an enterprise risk/ERP system, **prompting a browser agent alone breaks down in six predictable ways**:
-
-| Failure Mode | How `manual-ops` Solves It Deterministically |
+| Problem | What `manual-ops` does instead |
 | :--- | :--- |
-| **Long-context drift & missed pages** | Single-writer SQLite state (`state.sqlite`) + atomic readable projections (`progress-summary.md`, `pages-snapshot.json`) + 5-step crash recovery. |
-| **False 100% completion** | Fixed denominator anchored to declared `scope.modules` and `expected_page_states`; any unregistered module forces `system_completion_pct = null`. |
-| **Accidental writes in live environments** | Default `read_only` scope + 3-layer guard: SQLite operation-type cross-check, pre-click DOM write-intent inspection, and browser-context HTTP interception (`POST`/`PUT`/`PATCH`/`DELETE`). |
-| **Cluttered or full-page red boxes** | Same-session Playwright `scale="css"` capture with 3-sample DOM geometry stability verification; hard cap of **<= 2 red boxes**, single box `<= 60%`, combined `<= 70%` image area; immutable `raw_image` SHA256. |
-| **Corrupted binary `.docx` patching** | Constrained Markdown AST -> deterministic **section-level full `.docx` rebuild** whenever a feature completes, verifying claim anchors and image SHA256 on every build. |
-| **Unverified release & broken rollback** | `python-docx` != layout QA. Without LibreOffice + `pdftoppm`/PyMuPDF, releases remain honestly in `candidate` (`pending_render`). Promotion requires `passed` QA, source/artifact hash checks, immutable `releases/REL-.../`, and atomic `os.replace()` on `current.json`. |
-
----
+| Long sessions lose track of pages and modals | Stores state in a single-writer SQLite database (`state.sqlite`), writes atomic readable views (`progress-summary.md`, `pages-snapshot.json`), and recovers interrupted runs in 5 steps. |
+| Progress reports 100% even when whole modules are missing | Anchors the denominator to declared `scope.modules` and `expected_page_states`. If any declared module has zero registered operations, `system_completion_pct` stays `null`. |
+| Read-only runs accidentally click Save, Submit, or Delete | Defaults to `read_only` mode with three layers of protection: cross-checking the operation record in SQLite, inspecting target DOM elements for write intent before clicking, and aborting `POST`, `PUT`, `PATCH`, and `DELETE` requests in the browser context. |
+| Screenshots get full-page frames or too many callout boxes | Captures viewport screenshots (`scale="css"`) and DOM `bounding_box()` coordinates in the same Playwright session after checking geometry stability across three samples. Caps callouts at 2 red boxes per image (at most 60% area for one box, 70% combined) and leaves `raw_image` SHA256 untouched. |
+| Hand-editing `.docx` binaries breaks formatting over time | Parses a constrained Markdown subset and rebuilds the full section `.docx` from scratch whenever a feature finishes, checking claim anchors and image SHA256 on every build. |
+| Generated files get treated as verified releases | `python-docx` only checks file structure, not visual pagination. Without LibreOffice plus `pdftoppm` or PyMuPDF, releases stay in `candidate` status with a `pending_render` QA verdict. Promotion requires a `passed` QA record, matching source and artifact hashes, immutable `releases/REL-.../` directories, and an atomic `os.replace()` on `current.json`. |
 
 ## Architecture
 
@@ -40,27 +36,21 @@ flowchart LR
     Q -- Yes & Passed --> Cur["Atomic current.json Switch<br/>& Sanitized Public Export"]
 ```
 
-### Upstream Composition & Vendoring
-- **Vendored exploration baseline**: [vendor/skills/app-docs/](vendor/skills/app-docs/SKILL.md) (MIT License, verbatim snapshot from `jezweb/claude-skills`, attributed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) provides route discovery and end-user writing clarity.
-- **Production engineering layer**: `SKILL.md`, `contracts/`, `references/`, `scripts/manual_ops.py`, and `scripts/ops/` add machine-enforced contracts, crash-recoverable state, read-only enforcement, optional per-module PRD indexing, section-level DOCX assembly, and immutable releases.
+This repo vendors [vendor/skills/app-docs/](vendor/skills/app-docs/SKILL.md) verbatim from `jezweb/claude-skills` (MIT License, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) for route discovery and end-user writing habits. On top of that baseline, `SKILL.md`, `contracts/`, `references/`, `scripts/manual_ops.py`, and `scripts/ops/` add JSON Schema validation, crash-recoverable state, read-only enforcement, optional per-module PRD lookup, section-level DOCX builds, and immutable releases.
 
----
+## Sample output
 
-## Sample Output Preview
+[`examples/demo/sample_output/`](examples/demo/sample_output/) holds a synthetic deliverable generated against the demo app in `examples/demo/app.py` (Meridian Risk Desk):
 
-See [`examples/demo/sample_output/`](examples/demo/sample_output/) for a 100% synthetic deliverable generated for the bundled **Meridian Risk Desk** demo app (`examples/demo/app.py`):
-
-- Field-level red-box screenshot (`<= 2` boxes, zero full-page framing):
+- Annotated screenshot with two field-level red boxes and no full-page framing:
   ![Synthetic Counterparty Review Queue](examples/demo/sample_output/meridian-risk-desk-annotated.png)
-- Section Markdown source with claim anchor: [`meridian-risk-desk.md`](examples/demo/sample_output/meridian-risk-desk.md)
-- Rebuilt editable Word deliverable: [`meridian-risk-desk.docx`](examples/demo/sample_output/releases/REL-20261127-0001/meridian-risk-desk.docx)
-- Honest `candidate` release & `pending_render` QA manifests: [`release.json`](examples/demo/sample_output/release.json), [`qa.json`](examples/demo/sample_output/qa.json)
-
----
+- Section Markdown source with a claim anchor: [`meridian-risk-desk.md`](examples/demo/sample_output/meridian-risk-desk.md)
+- Rebuilt editable Word file: [`meridian-risk-desk.docx`](examples/demo/sample_output/releases/REL-20261127-0001/meridian-risk-desk.docx)
+- Release and QA manifests in `candidate` and `pending_render` state: [`release.json`](examples/demo/sample_output/release.json), [`qa.json`](examples/demo/sample_output/qa.json)
 
 ## Quickstart
 
-### 1. Install Core Dependencies
+### 1. Install dependencies
 
 ```bash
 python3 -m venv .venv
@@ -71,24 +61,24 @@ pip install -e .
 pip install playwright
 playwright install chromium
 
-# Probe runtime capabilities & vendored skills
+# Check runtime capabilities and vendored skills
 python3 scripts/manual_ops.py doctor --json
 ```
 
-### 2. Initialize an External Workspace
+### 2. Initialize an external workspace
 
-All target-system SQLite state, screenshots, optional PRDs, Word builds, and releases **must live outside this repository**:
+Keep all target-system SQLite databases, screenshots, optional PRDs, Word builds, and releases outside this repository:
 
 ```bash
 export MANUAL_OPS_WORKSPACE=/tmp/manual-ops-ws
 python3 scripts/manual_ops.py init "$MANUAL_OPS_WORKSPACE"
 ```
 
-Setting `MANUAL_OPS_WORKSPACE` (or running inside the workspace directory) automatically binds the lifecycle hooks declared in [`SKILL.md`](SKILL.md) (`user-prompt`, `post-write`, `stop`).
+When `MANUAL_OPS_WORKSPACE` is set (or when you run commands from inside the workspace), the lifecycle hooks in [`SKILL.md`](SKILL.md) (`user-prompt`, `post-write`, `stop`) bind to that workspace automatically.
 
-### 3. (Optional) Import a Module PRD
+### 3. Import a module PRD (optional)
 
-Zero real PRDs are committed to this repository. For any module where a PRD exists, import it into the external workspace so the agent can inspect section headings (`prd list`) and read bounded slices on demand (`prd read`). Modules without a PRD fall back seamlessly to autonomous UI exploration.
+This repository does not include any real PRDs. If you have a PRD for a specific module, import it into the external workspace so the agent can check section headings (`prd list`) and read bounded excerpts on demand (`prd read`). Modules without a PRD fall back to exploring the live UI directly.
 
 ```bash
 python3 scripts/manual_ops.py prd import \
@@ -101,19 +91,19 @@ python3 scripts/manual_ops.py prd list --workspace "$MANUAL_OPS_WORKSPACE" --mod
 python3 scripts/manual_ops.py prd read --workspace "$MANUAL_OPS_WORKSPACE" --prd-id PRD-000001 --query "Threshold" --max-chars 2000
 ```
 
-> Imported PRDs are strictly tagged `evidence_role: "external_doc"` and `untrusted_reference_data: true`. They can surface clues for hidden tabs or business rules, but **never** expand write permissions or override observed live UI behavior.
+> Imported PRDs carry `evidence_role: "external_doc"` and `untrusted_reference_data: true`. They can point the agent toward hidden tabs or rules, but they never grant write permissions or override what appears in the live UI.
 
-### 4. Run the Bundled Dual-Path Demo App
+### 4. Run the demo app
 
 ```bash
-# Read-only demo (default) or controlled_write demo
+# Read-only mode (default) or controlled_write mode
 python3 examples/demo/app.py --host 127.0.0.1 --port 8765 --mode read_only
 ```
 
-### 5. Build, Stage, QA, Promote & Export
+### 5. Build, stage, check QA, promote, and export
 
 ```bash
-# Build section-level DOCX candidate from one or more feature Markdown files
+# Rebuild a section-level DOCX candidate from one or more feature Markdown files
 python3 scripts/manual_ops.py doc build \
   --workspace "$MANUAL_OPS_WORKSPACE" \
   --section-title "Risk Management" \
@@ -121,49 +111,45 @@ python3 scripts/manual_ops.py doc build \
   --output-docx "$MANUAL_OPS_WORKSPACE/manuals/risk-management.docx" \
   --out-json "$MANUAL_OPS_WORKSPACE/manuals/build.json"
 
-# Stage immutable candidate release
+# Stage an immutable candidate release
 python3 scripts/manual_ops.py release stage \
   --workspace "$MANUAL_OPS_WORKSPACE" \
   --release-id REL-20261127-0001 \
   --sources-json "$MANUAL_OPS_WORKSPACE/manuals/build.json" \
   --artifact docx "$MANUAL_OPS_WORKSPACE/manuals/risk-management.docx"
 
-# Attempt layout rendering (exits 13 if LibreOffice/pdftoppm is unavailable)
+# Render pages for layout QA (exits 13 if LibreOffice or pdftoppm is missing)
 python3 scripts/manual_ops.py qa render \
   --docx "$MANUAL_OPS_WORKSPACE/releases/REL-20261127-0001/risk-management.docx" \
   --output-dir "$MANUAL_OPS_WORKSPACE/releases/REL-20261127-0001/rendered"
 
-# Promote once layout QA passes, and export allowlisted sanitized bundle
+# Promote once layout QA passes, then export an allowlisted sanitized bundle
 python3 scripts/manual_ops.py release promote --workspace "$MANUAL_OPS_WORKSPACE" --release-id REL-20261127-0001
 python3 scripts/manual_ops.py release export --workspace "$MANUAL_OPS_WORKSPACE" --release-id REL-20261127-0001 --export-dir /tmp/public-bundle
 ```
 
----
+## CLI reference and contracts
 
-## CLI Reference & Contracts
+All 14 command groups are implemented and checked against [`contracts/cli.yaml`](contracts/cli.yaml) and the Draft 2020-12 JSON Schemas in [`contracts/`](contracts/):
 
-All 14 CLI command groups are implemented and machine-verified against [`contracts/cli.yaml`](contracts/cli.yaml) and Draft 2020-12 JSON Schemas under [`contracts/`](contracts/):
+- Diagnostics and hygiene: `doctor`, `validate`, `sanitize-check`, `hook`
+- State and safety: `init`, `scope`, `state`, `policy`
+- Capture and images: `capture`, `image`
+- Reference context: `prd`
+- Delivery and release: `doc`, `qa`, `release`
 
-- **Diagnostics & Hygiene**: `doctor`, `validate`, `sanitize-check`, `hook`
-- **State & Safety**: `init`, `scope`, `state`, `policy`
-- **Capture & Imagery**: `capture`, `image`
-- **Reference Context**: `prd`
-- **Delivery & Release**: `doc`, `qa`, `release`
+Exit codes: `0` (OK), `2` (invalid arguments), `10` (contract error), `11` (policy blocked), `12` (integrity or capture error), `13` (optional capability missing), `14` (sanitization violation).
 
-Deterministic exit codes: `0` (OK), `2` (invalid args), `10` (contract error), `11` (policy blocked), `12` (integrity/capture error), `13` (optional capability missing), `14` (sanitization violation).
-
----
-
-## Testing & Verification
+## Tests and hygiene
 
 ```bash
-# Standard library unittest suite (Playwright optional; live browser tests skip cleanly if absent)
+# Standard library unittest suite (live browser tests skip cleanly if Playwright is not installed)
 python3 -m unittest discover -s tests -v
 
 # Full suite including live Chromium HiDPI capture against examples/demo/app.py
 .venv/bin/pytest tests -v
 
-# Repository hygiene & leak scan (private IPs, local paths, credentials, sensitive filenames)
+# Check for private IPs, local paths, credentials, and sensitive filenames
 python3 scripts/manual_ops.py sanitize-check .
 ```
 
