@@ -1,0 +1,390 @@
+"""Same-session CSS capture using offline stubs and an optional demo browser."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+from types import ModuleType, SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+for import_dir in (SCRIPTS_DIR, REPO_ROOT):
+    if str(import_dir) not in sys.path:
+        sys.path.insert(0, str(import_dir))
+
+from examples.demo.app import create_server
+from ops import EXIT_CAPABILITY, EXIT_INTEGRITY, EXIT_POLICY
+from ops.capture import (
+    CaptureError,
+    CapturePolicyError,
+    MissingCapabilityError,
+    capture_from_page,
+    capture_live_url,
+    has_playwright,
+)
+from ops.contracts import validate_document
+from ops.images import attach_derived_image, process_image_pipeline
+try:
+    from tests.test_contracts import make_scope
+except ImportError:
+    from test_contracts import make_scope
+
+
+VIEWPORT = {"width": 1280, "height": 720, "device_scale_factor": 2}
+SELECTORS = [
+    {"selector": "[data-testid='filter-counterparty']", "label": "Counterparty Filter"},
+    {"selector": "[data-testid='btn-query']", "label": "Query"},
+]
+IDS = {
+    "evidence_id": "EV-000001", "capture_id": "CAP-000001", "session_id": "session-demo",
+    "page_id": "PG-000001", "operation_id": "OP-000001",
+}
+
+
+class FakeLocator:
+    def __init__(self, page, selector, boxes, visible=True):
+        self.page = page
+        self.selector = selector
+        self.boxes = boxes
+        self.visible = visible
+        self.reads = 0
+
+    @property
+    def first(self):
+        self.page.events.append(("first", self.selector))
+        return self
+
+    def is_visible(self):
+        self.page.events.append(("visible", self.selector))
+        return self.visible
+
+    def bounding_box(self):
+        self.page.events.append(("box", self.selector))
+        box = self.boxes[min(self.reads, len(self.boxes) - 1)]
+        self.reads += 1
+        return copy.deepcopy(box)
+
+    def click(self):
+        self.page.events.append(("click", self.selector))
+
+
+class FakePage:
+    def __init__(self):
+        self.events = []
+        self.screenshot_calls = []
+        self.image_size = (1280, 720)
+        self.locators = {}
+        for index, item in enumerate(SELECTORS):
+            box = {"x": 20 + index * 250, "y": 100, "width": 120, "height": 30}
+            self.locators[item["selector"]] = FakeLocator(self, item["selector"], [dict(box) for _ in range(3)])
+
+    def locator(self, selector):
+        self.events.append(("locator", selector))
+        return self.locators[selector]
+
+    def goto(self, url, **kwargs):
+        self.events.append(("goto", url, kwargs))
+
+    def wait_for_timeout(self, milliseconds):
+        self.events.append(("wait", milliseconds))
+
+    def screenshot(self, **kwargs):
+        self.events.append(("screenshot",))
+        self.screenshot_calls.append(kwargs)
+        with Image.new("RGB", self.image_size, "white") as image:
+            image.save(kwargs["path"], format="PNG")
+
+
+class CaptureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.workspace = Path(self.temp.name)
+        self.output = self.workspace / "raw.png"
+        self.page = FakePage()
+
+    def capture(self, **overrides):
+        args = {**IDS, "output_raw_path": self.output, "selectors": SELECTORS, "viewport": VIEWPORT}
+        args.update(overrides)
+        return capture_from_page(self.page, self.workspace, **args)
+
+    def test_css_capture_uses_three_geometry_samples_from_same_page(self) -> None:
+        doc = self.capture(url="https://example.test/demo")
+        self.assertEqual(validate_document("evidence", doc), [])
+        self.assertEqual(doc["scale_mode"], "css")
+        self.assertEqual(doc["viewport"], VIEWPORT)
+        self.assertEqual((doc["raw_image"]["width"], doc["raw_image"]["height"]), (1280, 720))
+        self.assertEqual(doc["raw_image"]["path"], "raw.png")
+        self.assertEqual(doc["status"], "active")
+        self.assertIsNone(doc["superseded_by"])
+        self.assertEqual(doc["derived_images"], [])
+        shot = self.page.screenshot_calls[0]
+        self.assertEqual(shot["scale"], "css")
+        self.assertIs(shot["full_page"], False)
+        self.assertEqual(Path(shot["path"]).parent, self.output.parent)
+        self.assertNotEqual(Path(shot["path"]), self.output)
+        self.assertEqual(self.page.events[0], ("goto", "https://example.test/demo", {"wait_until": "networkidle"}))
+        shot_index = self.page.events.index(("screenshot",))
+        for item, dom_box in zip(SELECTORS, doc["dom_boxes"]):
+            selector = item["selector"]
+            reads = [index for index, event in enumerate(self.page.events) if event == ("box", selector)]
+            self.assertEqual(len(reads), 3)
+            self.assertLess(reads[1], shot_index)
+            self.assertGreater(reads[2], shot_index)
+            self.assertTrue(dom_box["stability_verified"])
+            self.assertEqual(dom_box["bbox"], self.page.locators[selector].boxes[1])
+        self.assertEqual([event for event in self.page.events if event[0] == "wait"], [("wait", 120)])
+        self.assertEqual([p.name for p in self.workspace.iterdir()], ["raw.png"])
+
+    def test_rejects_invisible_missing_invalid_and_outside_boxes_at_each_sample(self) -> None:
+        for sample in range(3):
+            for invalid in (None, {"x": -1}, {"y": -1}, {"width": 0}, {"height": -1},
+                            {"x": 1270}, {"y": 710}, {"x": float("nan")}, {"width": float("inf")}):
+                with self.subTest(sample=sample, invalid=invalid):
+                    self.page = FakePage()
+                    loc = self.page.locators[SELECTORS[0]["selector"]]
+                    boxes = copy.deepcopy(loc.boxes)
+                    boxes[sample] = None if invalid is None else {**boxes[sample], **invalid}
+                    loc.boxes = boxes
+                    with self.assertRaises(CaptureError):
+                        self.capture()
+                    self.assertFalse(self.output.exists())
+        self.page = FakePage()
+        self.page.locators[SELECTORS[0]["selector"]].visible = False
+        with self.assertRaises(CaptureError):
+            self.capture()
+        self.assertEqual(self.page.screenshot_calls, [])
+
+    def test_rejects_drift_before_and_after_screenshot_including_far_edge(self) -> None:
+        for sample in (1, 2):
+            for change in ({"x": 22}, {"width": 122}, {"x": 20.75, "width": 120.75}):
+                with self.subTest(sample=sample, change=change):
+                    self.page = FakePage()
+                    loc = self.page.locators[SELECTORS[0]["selector"]]
+                    loc.boxes = copy.deepcopy(loc.boxes)
+                    loc.boxes[sample].update(change)
+                    with self.assertRaisesRegex(CaptureError, "stabl|drift"):
+                        self.capture()
+                    self.assertFalse(self.output.exists())
+
+    def test_tolerance_boundary_and_no_navigation_for_existing_page(self) -> None:
+        loc = self.page.locators[SELECTORS[0]["selector"]]
+        loc.boxes = copy.deepcopy(loc.boxes)
+        loc.boxes[1]["x"] += 1
+        loc.boxes[2]["x"] += 2
+        doc = self.capture()
+        self.assertEqual(doc["dom_boxes"][0]["bbox"]["x"], 21)
+        self.assertFalse(any(event[0] == "goto" for event in self.page.events))
+
+    def test_prohibits_existing_raw_paths_and_outside_workspace_before_navigation(self) -> None:
+        self.output.write_bytes(b"preserve")
+        with self.assertRaises(CaptureError):
+            self.capture(url="https://example.test")
+        self.assertEqual(self.output.read_bytes(), b"preserve")
+        nested = self.workspace / "nested"
+        nested.mkdir()
+        with self.assertRaises(CaptureError):
+            capture_from_page(self.page, nested, output_raw_path=nested / ".." / "escape.png",
+                              selectors=SELECTORS, viewport=VIEWPORT, **IDS)
+        self.assertEqual(self.page.events, [])
+
+    def test_policy_rejection_precedes_navigation_and_browser_capability_checks(self) -> None:
+        with self.assertRaises(CapturePolicyError) as caught:
+            self.capture(scope=make_scope(), action_category="delete", url="https://example.test")
+        self.assertFalse(caught.exception.decision.allowed)
+        self.assertEqual(caught.exception.decision.exit_code, EXIT_POLICY)
+        self.assertEqual(caught.exception.exit_code, EXIT_POLICY)
+        self.assertEqual(self.page.events, [])
+        with patch("ops.capture.has_playwright", return_value=False) as capability:
+            with self.assertRaises(CapturePolicyError):
+                capture_live_url(self.workspace, url="https://example.test", output_raw_path=self.output,
+                                 selectors=SELECTORS, scope=make_scope(), requires_write=True, **IDS)
+            capability.assert_not_called()
+
+    def test_dimension_mismatch_invalid_png_and_page_errors_have_no_valid_evidence(self) -> None:
+        self.page.image_size = (2560, 1440)
+        with self.assertRaisesRegex(CaptureError, "viewport|dimensions"):
+            self.capture()
+        self.assertFalse(self.output.exists())
+
+        def corrupt(**kwargs):
+            Path(kwargs["path"]).write_bytes(b"not a png")
+
+        with patch.object(self.page, "screenshot", side_effect=corrupt):
+            with self.assertRaises(CaptureError):
+                self.capture()
+        self.assertEqual(list(self.workspace.iterdir()), [])
+        with patch.object(self.page, "goto", side_effect=RuntimeError("navigation failed")):
+            with self.assertRaises(CaptureError):
+                self.capture(url="https://example.test")
+
+    def test_invalid_contract_metadata_and_stability_settings_are_rejected(self) -> None:
+        for kwargs in ({"evidence_id": "invalid"}, {"stability_wait_ms": -1},
+                       {"stability_tolerance_px": -1}, {"stability_tolerance_px": float("nan")},
+                       {"viewport": {**VIEWPORT, "width": 0}},
+                       {"selectors": [{"selector": "", "label": "Field"}]}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(CaptureError):
+                self.capture(**kwargs)
+            self.assertFalse(self.output.exists())
+
+    def test_absent_playwright_is_lazy_and_reports_capability_exit_code(self) -> None:
+        with patch("ops.capture.importlib.util.find_spec", return_value=None):
+            self.assertFalse(has_playwright())
+            with self.assertRaises(MissingCapabilityError) as caught:
+                capture_live_url(self.workspace, url="https://example.test", output_raw_path=self.output,
+                                 selectors=SELECTORS, **IDS)
+            self.assertEqual(caught.exception.exit_code, EXIT_CAPABILITY)
+        self.assertEqual(CaptureError.exit_code, EXIT_INTEGRITY)
+        script = (
+            "import builtins, sys; sys.path.insert(0, sys.argv[1]); "
+            "original = builtins.__import__\n"
+            "def guarded(name, *args, **kwargs):\n"
+            "    if name.startswith('playwright'): raise ImportError('blocked for test')\n"
+            "    return original(name, *args, **kwargs)\n"
+            "builtins.__import__ = guarded\nimport ops.capture\n"
+        )
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(SCRIPTS_DIR)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_raw_created_during_screenshot_is_preserved(self) -> None:
+        screenshot = self.page.screenshot
+
+        def create_competing_raw(**kwargs):
+            screenshot(**kwargs)
+            self.output.write_bytes(b"preserve competing capture")
+
+        with patch.object(self.page, "screenshot", side_effect=create_competing_raw):
+            with self.assertRaises(CaptureError):
+                self.capture()
+        self.assertEqual(self.output.read_bytes(), b"preserve competing capture")
+        self.assertEqual([path.name for path in self.workspace.iterdir()], ["raw.png"])
+
+    def test_live_wrapper_closes_browser_after_navigation_and_context_close_errors(self) -> None:
+        for close_error in (False, True):
+            with self.subTest(close_error=close_error):
+                closed = []
+
+                def close_context():
+                    closed.append("context")
+                    if close_error:
+                        raise RuntimeError("context close failed")
+
+                context = SimpleNamespace(new_page=lambda: self.page, close=close_context)
+                browser = SimpleNamespace(new_context=lambda **kwargs: context, close=lambda: closed.append("browser"))
+
+                class Manager:
+                    def __enter__(self):
+                        return SimpleNamespace(chromium=SimpleNamespace(launch=lambda **kwargs: browser))
+
+                    def __exit__(self, *args):
+                        closed.append("driver")
+
+                module = ModuleType("playwright.sync_api")
+                module.sync_playwright = Manager
+                with patch("ops.capture.has_playwright", return_value=True), patch.dict(
+                    sys.modules, {"playwright.sync_api": module}
+                ), patch.object(self.page, "goto", side_effect=RuntimeError("navigation failed")):
+                    with self.assertRaises(CaptureError):
+                        capture_live_url(self.workspace, url="https://example.test", output_raw_path=self.output,
+                                         selectors=SELECTORS, **IDS)
+                self.assertEqual(closed, ["context", "browser", "driver"])
+                self.assertFalse(self.output.exists())
+
+    def test_live_wrapper_launch_options_click_order_and_cleanup_offline(self) -> None:
+        for persistent, host in ((False, "127.0.0.1"), (True, "localhost"), (False, "example.test")):
+            with self.subTest(persistent=persistent, host=host):
+                page = FakePage()
+                events = []
+                context = SimpleNamespace(new_page=lambda: page, close=lambda: events.append("context closed"))
+
+                def new_context(**kwargs):
+                    events.append(("context", kwargs))
+                    return context
+
+                browser = SimpleNamespace(new_context=new_context, close=lambda: events.append("browser closed"))
+
+                def launch(**kwargs):
+                    events.append(("launch", kwargs))
+                    return browser
+
+                def launch_persistent(**kwargs):
+                    events.append(("persistent", kwargs))
+                    return context
+
+                class Manager:
+                    def __enter__(self):
+                        return SimpleNamespace(chromium=SimpleNamespace(
+                            launch=launch, launch_persistent_context=launch_persistent))
+
+                    def __exit__(self, *args):
+                        events.append("driver closed")
+
+                module = ModuleType("playwright.sync_api")
+                module.sync_playwright = Manager
+                out = self.workspace / f"capture-{persistent}-{host}.png"
+                with patch("ops.capture.has_playwright", return_value=True), patch.dict(
+                    sys.modules, {"playwright.sync_api": module}
+                ):
+                    doc = capture_live_url(
+                        self.workspace, url=f"http://{host}/demo", output_raw_path=out, selectors=SELECTORS,
+                        device_scale_factor=2, profile_dir=self.workspace / "profile" if persistent else None,
+                        click_selectors=[item["selector"] for item in SELECTORS], scope=make_scope(), **IDS,
+                    )
+                self.assertEqual(validate_document("evidence", doc), [])
+                options = events[0][1]
+                if host in ("127.0.0.1", "localhost"):
+                    self.assertEqual(options["args"], ["--no-proxy-server"])
+                else:
+                    self.assertNotIn("args", options)
+                context_options = options if persistent else events[1][1]
+                self.assertEqual(context_options["device_scale_factor"], 2)
+                self.assertEqual(context_options["viewport"], {"width": 1280, "height": 720})
+                self.assertEqual([e[1] for e in page.events if e[0] == "click"],
+                                 [item["selector"] for item in SELECTORS])
+                self.assertEqual(len([e for e in page.events if e[0] == "goto"]), 1)
+                self.assertIn("context closed", events)
+                self.assertEqual("browser closed" in events, not persistent)
+                self.assertEqual(events[-1], "driver closed")
+
+
+@unittest.skipUnless(has_playwright(), "playwright not installed")
+class LiveCaptureTests(unittest.TestCase):
+    def test_demo_css_pixels_at_double_device_scale_and_image_pipeline(self) -> None:
+        server = create_server(host="127.0.0.1", port=0, default_mode="read_only")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                workspace = Path(tmp)
+                raw = workspace / "raw.png"
+                doc = capture_live_url(
+                    workspace, url=f"http://127.0.0.1:{server.server_port}/", output_raw_path=raw,
+                    selectors=SELECTORS, device_scale_factor=2, viewport_width=1280, viewport_height=720,
+                    click_selectors=["[data-testid='tab-limits']"], scope=make_scope(), **IDS,
+                )
+                with Image.open(raw) as image:
+                    self.assertEqual(image.size, (1280, 720))
+                entry = process_image_pipeline(
+                    workspace, raw_path=raw, output_path=workspace / "marked.png",
+                    annotations=[{"bbox": box["bbox"], "label": box["label"]} for box in doc["dom_boxes"]],
+                )
+                updated = attach_derived_image(doc, entry)
+                self.assertEqual(validate_document("evidence", updated), [])
+                self.assertEqual(entry["parent_sha256"], doc["raw_image"]["sha256"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()
