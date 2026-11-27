@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import platform
 import sys
 from typing import Any, Sequence
 
@@ -30,10 +31,26 @@ from ops.capture import (  # noqa: E402
 )
 from ops.contracts import SCHEMA_FILES, validate_document  # noqa: E402
 from ops.doctor import collect_capabilities  # noqa: E402
+from ops.document import (  # noqa: E402
+    DocumentBuildError,
+    UnsupportedMarkdownError,
+    build_section_docx,
+)
 from ops.hooks import VALID_EVENTS, run_hook  # noqa: E402
 from ops.images import ImageIntegrityError, attach_derived_image, process_image_pipeline  # noqa: E402
 from ops.policy import evaluate_action  # noqa: E402
 from ops.prd import PrdError, import_prd, list_prds, read_prd_section  # noqa: E402
+from ops.release import (  # noqa: E402
+    ReleaseContractError,
+    ReleaseError,
+    RendererUnavailableError,
+    export_public_bundle,
+    promote_release,
+    record_layout_qa,
+    recover_release_state,
+    render_docx_pages,
+    stage_candidate_release,
+)
 from ops.sanitize import scan_directory  # noqa: E402
 from ops.state import (  # noqa: E402
     ContractValidationError,
@@ -487,6 +504,203 @@ def _cmd_prd_read(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _read_json_array(path_str: str | None, option: str) -> tuple[list[Any] | None, int]:
+    if path_str is None:
+        return [], EXIT_OK
+    payload, code = _read_json_file(path_str)
+    if code != EXIT_OK:
+        return None, code
+    if not isinstance(payload, list):
+        print(f"Error: {option} must contain a JSON array.", file=sys.stderr)
+        return None, EXIT_CONTRACT
+    return payload, EXIT_OK
+
+
+def _handle_document_error(exc: DocumentBuildError) -> int:
+    label = "UNSUPPORTED_MARKDOWN" if isinstance(exc, UnsupportedMarkdownError) else "DOCUMENT_BUILD_ERROR"
+    print(f"[{label}] {exc}", file=sys.stderr)
+    return EXIT_CONTRACT if isinstance(exc, UnsupportedMarkdownError) else EXIT_INTEGRITY
+
+
+def _handle_release_error(exc: ReleaseError) -> int:
+    if isinstance(exc, RendererUnavailableError):
+        label, code = "RENDERER_UNAVAILABLE", EXIT_CAPABILITY
+    elif isinstance(exc, ReleaseContractError):
+        label, code = "RELEASE_CONTRACT_ERROR", EXIT_CONTRACT
+    else:
+        label, code = "RELEASE_ERROR", EXIT_INTEGRITY
+    print(f"[{label}] {exc}", file=sys.stderr)
+    return code
+
+
+def _cmd_doc_build(args: argparse.Namespace) -> int:
+    evidences, code = _read_json_array(args.evidences_json, "--evidences-json")
+    if code != EXIT_OK:
+        return code
+    gaps, code = _read_json_array(args.gaps_json, "--gaps-json")
+    if code != EXIT_OK:
+        return code
+    try:
+        result = build_section_docx(
+            Path(args.workspace),
+            section_title=args.section_title,
+            markdown_files=[Path(path) for path in args.md],
+            output_docx_path=Path(args.output_docx),
+            evidences=evidences if args.evidences_json else None,
+            explicit_gaps=gaps,
+            template_docx_path=Path(args.template_docx) if args.template_docx else None,
+        )
+    except DocumentBuildError as exc:
+        return _handle_document_error(exc)
+    if args.out_json:
+        Path(args.out_json).write_text(
+            json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    _print_json(result)
+    return EXIT_OK
+
+
+def _cmd_qa_render(args: argparse.Namespace) -> int:
+    try:
+        result = render_docx_pages(Path(args.docx), Path(args.output_dir))
+    except ReleaseError as exc:
+        return _handle_release_error(exc)
+    _print_json(result)
+    return EXIT_OK
+
+
+def _cmd_qa_record(args: argparse.Namespace) -> int:
+    ws = Path(args.workspace)
+    pages, code = _read_json_array(args.pages_json, "--pages-json")
+    if code != EXIT_OK:
+        return code
+    qa_id = args.qa_id
+    if not qa_id and (ws / "state.sqlite").is_file():
+        try:
+            qa_id = next_id(ws, "qa")
+        except StateError as exc:
+            return _handle_state_error(exc)
+    if not qa_id:
+        print("Error: --qa-id is required when workspace is not initialized.", file=sys.stderr)
+        return EXIT_INVALID_ARGS
+    try:
+        result = record_layout_qa(
+            ws,
+            qa_id=qa_id,
+            release_id=args.release_id,
+            artifact_path=Path(args.artifact),
+            renderer_engine=args.engine,
+            renderer_version=args.version,
+            os_platform=args.os_platform,
+            fonts_note=args.fonts_note,
+            pages=pages or [],
+            verdict=args.verdict,
+        )
+    except ReleaseError as exc:
+        return _handle_release_error(exc)
+    _print_json(result)
+    return EXIT_OK
+
+
+def _cmd_release_stage(args: argparse.Namespace) -> int:
+    ws = Path(args.workspace)
+    for fmt, _path in args.artifact:
+        if fmt not in {"md", "docx", "pdf"}:
+            print("Error: artifact FORMAT must be one of: md, docx, pdf.", file=sys.stderr)
+            return EXIT_INVALID_ARGS
+
+    if args.scope_json:
+        scope, code = _read_json_file(args.scope_json)
+        if code != EXIT_OK:
+            return code
+    elif (ws / "state.sqlite").is_file():
+        try:
+            scope = get_active_scope(ws, scope_id=args.scope_id)
+        except StateError as exc:
+            return _handle_state_error(exc)
+        if scope is None:
+            print("Error: no active scope registered in workspace.", file=sys.stderr)
+            return EXIT_CONTRACT
+    else:
+        print("Error: --scope-json is required when workspace is not initialized.", file=sys.stderr)
+        return EXIT_INVALID_ARGS
+
+    if args.coverage_json:
+        coverage, code = _read_json_file(args.coverage_json)
+        if code != EXIT_OK:
+            return code
+    elif (ws / "state.sqlite").is_file():
+        try:
+            coverage = compute_coverage(ws, scope_id=args.scope_id or scope["scope_id"])
+        except StateError as exc:
+            return _handle_state_error(exc)
+    else:
+        print("Error: --coverage-json is required when workspace is not initialized.", file=sys.stderr)
+        return EXIT_INVALID_ARGS
+
+    gaps, code = _read_json_array(args.gaps_json, "--gaps-json")
+    if code != EXIT_OK:
+        return code
+    sources_payload, code = _read_json_file(args.sources_json)
+    if code != EXIT_OK:
+        return code
+    if isinstance(sources_payload, dict):
+        sources = sources_payload.get("sources")
+    else:
+        sources = sources_payload
+    if not isinstance(sources, list):
+        print("Error: --sources-json must contain a sources array or an object with a sources field.", file=sys.stderr)
+        return EXIT_CONTRACT
+
+    try:
+        result = stage_candidate_release(
+            ws,
+            release_id=args.release_id,
+            scope=scope,
+            coverage_summary=coverage,
+            explicit_gaps=gaps or [],
+            sources=sources,
+            artifact_files=[(fmt, Path(path)) for fmt, path in args.artifact],
+            allow_with_gaps=args.allow_with_gaps,
+        )
+    except ReleaseError as exc:
+        return _handle_release_error(exc)
+    _print_json(result)
+    return EXIT_OK
+
+
+def _cmd_release_promote(args: argparse.Namespace) -> int:
+    try:
+        result = promote_release(Path(args.workspace), release_id=args.release_id)
+    except ReleaseError as exc:
+        return _handle_release_error(exc)
+    _print_json(result)
+    return EXIT_OK
+
+
+def _cmd_release_recover(args: argparse.Namespace) -> int:
+    try:
+        result = recover_release_state(Path(args.workspace))
+    except ReleaseError as exc:
+        return _handle_release_error(exc)
+    _print_json(result)
+    return EXIT_OK
+
+
+def _cmd_release_export(args: argparse.Namespace) -> int:
+    try:
+        result = export_public_bundle(
+            Path(args.workspace),
+            release_id=args.release_id,
+            export_dir=Path(args.export_dir),
+        )
+    except ReleaseError as exc:
+        return _handle_release_error(exc)
+    _print_json(result)
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="manual_ops.py",
@@ -662,6 +876,77 @@ def build_parser() -> argparse.ArgumentParser:
     p_prd_rd.add_argument("--query", default=None)
     p_prd_rd.add_argument("--max-chars", type=int, default=4000)
     p_prd_rd.set_defaults(func=_cmd_prd_read)
+
+    p_document = sub.add_parser("doc", help="Build native editable DOCX section candidates.")
+    document_sub = p_document.add_subparsers(dest="doc_cmd", required=True)
+
+    p_doc_build = document_sub.add_parser("build", help="Build a DOCX from constrained Markdown sources.")
+    p_doc_build.add_argument("--workspace", required=True)
+    p_doc_build.add_argument("--section-title", required=True)
+    p_doc_build.add_argument("--md", action="append", required=True)
+    p_doc_build.add_argument("--output-docx", required=True)
+    p_doc_build.add_argument("--evidences-json", default=None)
+    p_doc_build.add_argument("--gaps-json", default=None)
+    p_doc_build.add_argument("--template-docx", default=None)
+    p_doc_build.add_argument("--out-json", default=None)
+    p_doc_build.set_defaults(func=_cmd_doc_build)
+
+    p_qa = sub.add_parser("qa", help="Render DOCX pages and record layout QA verdicts.")
+    qa_sub = p_qa.add_subparsers(dest="qa_cmd", required=True)
+
+    p_qa_render = qa_sub.add_parser("render", help="Render DOCX pages with optional system renderers.")
+    p_qa_render.add_argument("--docx", required=True)
+    p_qa_render.add_argument("--output-dir", required=True)
+    p_qa_render.set_defaults(func=_cmd_qa_render)
+
+    p_qa_record = qa_sub.add_parser("record", help="Record a layout QA verdict for a candidate release.")
+    p_qa_record.add_argument("--workspace", required=True)
+    p_qa_record.add_argument("--qa-id", default=None)
+    p_qa_record.add_argument("--release-id", required=True)
+    p_qa_record.add_argument("--artifact", required=True)
+    p_qa_record.add_argument("--engine", required=True)
+    p_qa_record.add_argument("--version", default=None)
+    p_qa_record.add_argument("--os-platform", default=platform.platform())
+    p_qa_record.add_argument("--fonts-note", default=None)
+    p_qa_record.add_argument("--pages-json", default=None)
+    p_qa_record.add_argument("--verdict", required=True, choices=("passed", "failed", "pending_render"))
+    p_qa_record.set_defaults(func=_cmd_qa_record)
+
+    p_release = sub.add_parser("release", help="Stage, promote, recover, and export immutable releases.")
+    release_sub = p_release.add_subparsers(dest="release_cmd", required=True)
+
+    p_rel_stage = release_sub.add_parser("stage", help="Stage an immutable candidate release.")
+    p_rel_stage.add_argument("--workspace", required=True)
+    p_rel_stage.add_argument("--release-id", required=True)
+    p_rel_stage.add_argument("--scope-id", default=None)
+    p_rel_stage.add_argument("--scope-json", default=None)
+    p_rel_stage.add_argument("--coverage-json", default=None)
+    p_rel_stage.add_argument("--gaps-json", default=None)
+    p_rel_stage.add_argument("--sources-json", required=True)
+    p_rel_stage.add_argument(
+        "--artifact",
+        nargs=2,
+        metavar=("FORMAT", "PATH"),
+        action="append",
+        required=True,
+    )
+    p_rel_stage.add_argument("--allow-with-gaps", action="store_true")
+    p_rel_stage.set_defaults(func=_cmd_release_stage)
+
+    p_rel_promote = release_sub.add_parser("promote", help="Promote a QA-passed candidate atomically.")
+    p_rel_promote.add_argument("--workspace", required=True)
+    p_rel_promote.add_argument("--release-id", required=True)
+    p_rel_promote.set_defaults(func=_cmd_release_promote)
+
+    p_rel_recover = release_sub.add_parser("recover", help="Reconcile release state from current.json.")
+    p_rel_recover.add_argument("--workspace", required=True)
+    p_rel_recover.set_defaults(func=_cmd_release_recover)
+
+    p_rel_export = release_sub.add_parser("export", help="Export a sanitized public release bundle.")
+    p_rel_export.add_argument("--workspace", required=True)
+    p_rel_export.add_argument("--release-id", required=True)
+    p_rel_export.add_argument("--export-dir", required=True)
+    p_rel_export.set_defaults(func=_cmd_release_export)
 
     return parser
 

@@ -143,16 +143,30 @@ commands:
         args: [--workspace, --prd-id, --section-index, --query, --max-chars]
 
   doc:
-    status: planned
-    planned_step: step_4
+    status: implemented
     summary: Parse constrained Markdown AST, verify evidence claim anchors, and incrementally rebuild complete section-level DOCX candidates as each feature finishes.
+    subcommands:
+      build:
+        args: [--workspace, --section-title, --md, --output-docx, --evidences-json, --gaps-json, --template-docx, --out-json]
 
   qa:
-    status: planned
-    planned_step: step_5
+    status: implemented
     summary: Render DOCX pages via optional external renderers and record page-level QA verdicts.
+    subcommands:
+      render:
+        args: [--docx, --output-dir]
+      record:
+        args: [--workspace, --qa-id, --release-id, --artifact, --engine, --version, --os-platform, --fonts-note, --pages-json, --verdict]
 
   release:
-    status: planned
-    planned_step: step_5
+    status: implemented
     summary: Finalize immutable release directories and atomically switch current.json pointer.
+    subcommands:
+      stage:
+        args: [--workspace, --release-id, --scope-id, --scope-json, --coverage-json, --gaps-json, --sources-json, --artifact, --allow-with-gaps]
+      promote:
+        args: [--workspace, --release-id]
+      recover:
+        args: [--workspace]
+      export:
+        args: [--workspace, --release-id, --export-dir]
