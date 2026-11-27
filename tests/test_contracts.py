@@ -348,6 +348,15 @@ class ContractValidationTests(unittest.TestCase):
         errs_w = validate_cross_references(scope, [write_op], [ev], [qa], [rel])
         self.assertIn("XREF_UNAUTHORIZED_WRITE_VERIFICATION", {e.code for e in errs_w})
 
+        disguised_write_op = make_operation(
+            operation_id="OP-000003",
+            action_category="create",
+            requires_write=False,
+            verification_level="outcome_verified",
+        )
+        errs_dw = validate_cross_references(scope, [disguised_write_op], [ev], [qa], [rel])
+        self.assertIn("XREF_UNAUTHORIZED_WRITE_VERIFICATION", {e.code for e in errs_dw})
+
         md = (
             "# Risk Limits\n"
             "Enter counterparty name. <!-- claim:CLM-000001 evidence:EV-000001 type:ui_observed -->\n"

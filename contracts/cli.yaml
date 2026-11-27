@@ -62,24 +62,60 @@ commands:
         description: Optional external workspace directory.
 
   init:
-    status: planned
-    planned_step: step_2
-    summary: Initialize an external workspace (SQLite state DB, artifacts layout, and templates).
+    status: implemented
+    summary: Initialize an external workspace (SQLite state DB, directories, and readable views).
+    args:
+      - name: workspace
+        type: positional
+        required: true
+        description: External workspace directory path.
 
   scope:
-    status: planned
-    planned_step: step_2
+    status: implemented
     summary: Register or inspect scope versions and module denominators.
+    subcommands:
+      register:
+        args:
+          - name: --workspace
+            type: option
+            required: true
+          - name: file
+            type: positional
+            required: true
+      show:
+        args:
+          - name: --workspace
+            type: option
+            required: true
+          - name: --scope-id
+            type: option
+            required: false
 
   state:
-    status: planned
-    planned_step: step_2
-    summary: Claim, update, and recover operation units and export readable progress views.
+    status: implemented
+    summary: Allocate IDs, upsert operations, register evidence, claim/record outcomes, compute coverage, and recover workspace.
+    subcommands:
+      next-id:
+        args: [--workspace, --kind]
+      upsert-op:
+        args: [--workspace, file]
+      register-evidence:
+        args: [--workspace, file]
+      claim:
+        args: [--workspace, --scope-id, --module-id]
+      record:
+        args: [--workspace, --operation-id, --task-status, --verification-level, --gap, --evidence-id, --na-reason, --section-id, --blocker-json]
+      recover:
+        args: [--workspace]
+      summary:
+        args: [--workspace, --scope-id]
 
   policy:
-    status: planned
-    planned_step: step_2
+    status: implemented
     summary: Evaluate read-only vs controlled-write authorization before executing UI actions.
+    subcommands:
+      check:
+        args: [--workspace, --action-category, --requires-write, --unknown-action, --may-autosave, --scope-id, --record-operation-id]
 
   capture:
     status: planned

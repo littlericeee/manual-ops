@@ -160,6 +160,12 @@ def _validate_operation(db: sqlite3.Connection, document: dict[str, Any]) -> Non
             "XREF_SCOPE_MISMATCH", "/scope_id", "Operation must reference a registered scope ID and version.",
         )])
     scope = json.loads(row["document"])
+    if document["verification_level"] == "outcome_verified" and (
+        document["requires_write"] or document["action_category"] in WRITE_ACTIONS
+    ):
+        decision = evaluate_action(scope, action_category=document["action_category"], requires_write=True)
+        if not decision.allowed:
+            raise PolicyBlockedError(decision)
     evidences = _documents(db, "evidences")
     errors = validate_cross_references(scope, [document], evidences, [], [])
     if errors:
@@ -167,9 +173,6 @@ def _validate_operation(db: sqlite3.Connection, document: dict[str, Any]) -> Non
     if document["verification_level"] == "outcome_verified" and (
         document["requires_write"] or document["action_category"] in WRITE_ACTIONS
     ):
-        decision = evaluate_action(scope, action_category=document["action_category"], requires_write=True)
-        if not decision.allowed:
-            raise PolicyBlockedError(decision)
         # The contract checks the explicit flag; categories must not bypass it.
         evidence_ids = set(document["evidence_ids"])
         if not any(ev["evidence_id"] in evidence_ids and ev["evidence_type"] == "observed_action"

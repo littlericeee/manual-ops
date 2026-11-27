@@ -11,7 +11,10 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from ops import EXIT_OK, EXIT_POLICY
 from ops.policy import evaluate_action
-from tests.test_contracts import make_scope
+try:
+    from tests.test_contracts import make_scope
+except ImportError:
+    from test_contracts import make_scope
 
 
 class PolicyTests(unittest.TestCase):

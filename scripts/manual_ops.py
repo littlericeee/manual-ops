@@ -7,24 +7,69 @@ import argparse
 import json
 from pathlib import Path
 import sys
-from typing import Sequence
+from typing import Any, Sequence
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import EXIT_CONTRACT, EXIT_INVALID_ARGS, EXIT_OK, EXIT_SANITIZE  # noqa: E402
+from ops import EXIT_CONTRACT, EXIT_INVALID_ARGS, EXIT_OK, EXIT_POLICY, EXIT_SANITIZE  # noqa: E402
 from ops.contracts import SCHEMA_FILES, validate_document  # noqa: E402
 from ops.doctor import collect_capabilities  # noqa: E402
 from ops.hooks import VALID_EVENTS, run_hook  # noqa: E402
+from ops.policy import evaluate_action  # noqa: E402
 from ops.sanitize import scan_directory  # noqa: E402
+from ops.state import (  # noqa: E402
+    ContractValidationError,
+    PolicyBlockedError,
+    StateError,
+    claim_next_operation,
+    compute_coverage,
+    get_active_scope,
+    init_workspace,
+    next_id,
+    record_operation_outcome,
+    record_policy_block,
+    recover_workspace,
+    register_evidence,
+    register_scope,
+    upsert_operation,
+)
+
+
+def _read_json_file(path_str: str) -> tuple[Any | None, int]:
+    file_path = Path(path_str)
+    if not file_path.is_file():
+        print(f"Error: file not found: {file_path}", file=sys.stderr)
+        return None, EXIT_INVALID_ARGS
+    try:
+        return json.loads(file_path.read_text(encoding="utf-8")), EXIT_OK
+    except json.JSONDecodeError as exc:
+        print(f"Error: invalid JSON in {file_path}: {exc}", file=sys.stderr)
+        return None, EXIT_CONTRACT
+
+
+def _print_json(payload: Any) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _handle_state_error(exc: StateError) -> int:
+    if isinstance(exc, PolicyBlockedError):
+        print(f"[POLICY_BLOCKED] {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    if isinstance(exc, ContractValidationError):
+        for err in exc.errors:
+            print(f"[{err.code}] {err.path}: {err.message}", file=sys.stderr)
+        return EXIT_CONTRACT
+    print(f"[STATE_ERROR] {exc}", file=sys.stderr)
+    return EXIT_CONTRACT
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     skills_dir = Path(args.skills_dir) if args.skills_dir else None
     report = collect_capabilities(skills_dir=skills_dir)
     if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        _print_json(report)
     else:
         print(f"Python: {report['python_version']} ({report['os_platform']})")
         print(f"Core ready: {report['core_ready']}")
@@ -34,22 +79,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
-    json_path = Path(args.file)
-    if not json_path.is_file():
-        print(f"Error: file not found: {json_path}", file=sys.stderr)
-        return EXIT_INVALID_ARGS
-    try:
-        data = json.loads(json_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        print(f"Error: invalid JSON in {json_path}: {exc}", file=sys.stderr)
-        return EXIT_CONTRACT
+    data, code = _read_json_file(args.file)
+    if code != EXIT_OK:
+        return code
 
     errors = validate_document(args.kind, data)
     if errors:
         for err in errors:
             print(f"[{err.code}] {err.path}: {err.message}", file=sys.stderr)
         return EXIT_CONTRACT
-    print(f"OK: {json_path} passed {args.kind} contract and semantic validation.")
+    print(f"OK: {args.file} passed {args.kind} contract and semantic validation.")
     return EXIT_OK
 
 
@@ -80,6 +119,152 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_init(args: argparse.Namespace) -> int:
+    ws = Path(args.workspace)
+    db_path = init_workspace(ws)
+    _print_json({"workspace": str(ws.resolve()), "db_path": str(db_path.resolve())})
+    return EXIT_OK
+
+
+def _cmd_scope_register(args: argparse.Namespace) -> int:
+    data, code = _read_json_file(args.file)
+    if code != EXIT_OK:
+        return code
+    try:
+        stored = register_scope(Path(args.workspace), data)
+    except StateError as exc:
+        return _handle_state_error(exc)
+    _print_json(stored)
+    return EXIT_OK
+
+
+def _cmd_scope_show(args: argparse.Namespace) -> int:
+    try:
+        scope = get_active_scope(Path(args.workspace), scope_id=args.scope_id)
+    except StateError as exc:
+        return _handle_state_error(exc)
+    if scope is None:
+        print("Error: no active scope registered in workspace.", file=sys.stderr)
+        return EXIT_CONTRACT
+    _print_json(scope)
+    return EXIT_OK
+
+
+def _cmd_state_next_id(args: argparse.Namespace) -> int:
+    try:
+        identifier = next_id(Path(args.workspace), args.kind)
+    except StateError as exc:
+        return _handle_state_error(exc)
+    _print_json({"kind": args.kind, "id": identifier})
+    return EXIT_OK
+
+
+def _cmd_state_upsert_op(args: argparse.Namespace) -> int:
+    data, code = _read_json_file(args.file)
+    if code != EXIT_OK:
+        return code
+    try:
+        op = upsert_operation(Path(args.workspace), data)
+    except StateError as exc:
+        return _handle_state_error(exc)
+    _print_json(op)
+    return EXIT_OK
+
+
+def _cmd_state_register_evidence(args: argparse.Namespace) -> int:
+    data, code = _read_json_file(args.file)
+    if code != EXIT_OK:
+        return code
+    try:
+        ev = register_evidence(Path(args.workspace), data)
+    except StateError as exc:
+        return _handle_state_error(exc)
+    _print_json(ev)
+    return EXIT_OK
+
+
+def _cmd_state_claim(args: argparse.Namespace) -> int:
+    try:
+        claimed = claim_next_operation(
+            Path(args.workspace),
+            scope_id=args.scope_id,
+            module_id=args.module_id,
+        )
+    except StateError as exc:
+        return _handle_state_error(exc)
+    _print_json({"claimed": claimed})
+    return EXIT_OK
+
+
+def _cmd_state_record(args: argparse.Namespace) -> int:
+    blocker_obj = None
+    if args.blocker_json:
+        blocker_obj, code = _read_json_file(args.blocker_json)
+        if code != EXIT_OK:
+            return code
+    try:
+        updated = record_operation_outcome(
+            Path(args.workspace),
+            args.operation_id,
+            task_status=args.task_status,
+            verification_level=args.verification_level,
+            gaps=args.gap,
+            blocker=blocker_obj,
+            evidence_ids=args.evidence_id,
+            na_reason=args.na_reason,
+            section_id=args.section_id,
+        )
+    except StateError as exc:
+        return _handle_state_error(exc)
+    _print_json(updated)
+    return EXIT_OK
+
+
+def _cmd_state_recover(args: argparse.Namespace) -> int:
+    try:
+        report = recover_workspace(Path(args.workspace))
+    except StateError as exc:
+        return _handle_state_error(exc)
+    _print_json(report)
+    return EXIT_OK
+
+
+def _cmd_state_summary(args: argparse.Namespace) -> int:
+    try:
+        coverage = compute_coverage(Path(args.workspace), scope_id=args.scope_id)
+    except StateError as exc:
+        return _handle_state_error(exc)
+    _print_json(coverage)
+    return EXIT_OK
+
+
+def _cmd_policy_check(args: argparse.Namespace) -> int:
+    ws = Path(args.workspace)
+    try:
+        scope = get_active_scope(ws, scope_id=args.scope_id)
+    except StateError as exc:
+        return _handle_state_error(exc)
+    if scope is None:
+        print("Error: no active scope registered in workspace.", file=sys.stderr)
+        return EXIT_CONTRACT
+
+    decision = evaluate_action(
+        scope,
+        action_category=args.action_category,
+        requires_write=args.requires_write,
+        action_known=not args.unknown_action,
+        may_trigger_autosave=args.may_autosave,
+    )
+    if not decision.allowed and args.record_operation_id:
+        try:
+            record_policy_block(ws, args.record_operation_id, decision)
+        except StateError as exc:
+            return _handle_state_error(exc)
+
+    _print_json(decision.to_dict())
+    return decision.exit_code
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="manual_ops.py",
@@ -106,6 +291,81 @@ def build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("event", choices=list(VALID_EVENTS))
     p_hook.add_argument("--workspace", default=None, help="Optional external workspace directory.")
     p_hook.set_defaults(func=_cmd_hook)
+
+    p_init = sub.add_parser("init", help="Initialize an external workspace and SQLite state DB.")
+    p_init.add_argument("workspace", help="External workspace directory.")
+    p_init.set_defaults(func=_cmd_init)
+
+    p_scope = sub.add_parser("scope", help="Register or inspect documentation scopes.")
+    scope_sub = p_scope.add_subparsers(dest="scope_cmd", required=True)
+
+    p_scope_reg = scope_sub.add_parser("register", help="Register a validated scope JSON document.")
+    p_scope_reg.add_argument("--workspace", required=True)
+    p_scope_reg.add_argument("file", help="Path to scope JSON file.")
+    p_scope_reg.set_defaults(func=_cmd_scope_register)
+
+    p_scope_show = scope_sub.add_parser("show", help="Show the active scope JSON.")
+    p_scope_show.add_argument("--workspace", required=True)
+    p_scope_show.add_argument("--scope-id", default=None)
+    p_scope_show.set_defaults(func=_cmd_scope_show)
+
+    p_state = sub.add_parser("state", help="Manage workspace operations, evidence, coverage, and recovery.")
+    state_sub = p_state.add_subparsers(dest="state_cmd", required=True)
+
+    p_st_id = state_sub.add_parser("next-id", help="Allocate a monotonic stable ID.")
+    p_st_id.add_argument("--workspace", required=True)
+    p_st_id.add_argument("--kind", required=True)
+    p_st_id.set_defaults(func=_cmd_state_next_id)
+
+    p_st_up = state_sub.add_parser("upsert-op", help="Upsert a validated operation JSON document.")
+    p_st_up.add_argument("--workspace", required=True)
+    p_st_up.add_argument("file", help="Path to operation JSON file.")
+    p_st_up.set_defaults(func=_cmd_state_upsert_op)
+
+    p_st_ev = state_sub.add_parser("register-evidence", help="Register a validated evidence JSON document.")
+    p_st_ev.add_argument("--workspace", required=True)
+    p_st_ev.add_argument("file", help="Path to evidence JSON file.")
+    p_st_ev.set_defaults(func=_cmd_state_register_evidence)
+
+    p_st_cl = state_sub.add_parser("claim", help="Claim the next pending operation.")
+    p_st_cl.add_argument("--workspace", required=True)
+    p_st_cl.add_argument("--scope-id", default=None)
+    p_st_cl.add_argument("--module-id", default=None)
+    p_st_cl.set_defaults(func=_cmd_state_claim)
+
+    p_st_rec = state_sub.add_parser("record", help="Record outcome for an operation.")
+    p_st_rec.add_argument("--workspace", required=True)
+    p_st_rec.add_argument("--operation-id", required=True)
+    p_st_rec.add_argument("--task-status", required=True)
+    p_st_rec.add_argument("--verification-level", required=True)
+    p_st_rec.add_argument("--gap", action="append", default=None)
+    p_st_rec.add_argument("--evidence-id", action="append", default=None)
+    p_st_rec.add_argument("--na-reason", default=None)
+    p_st_rec.add_argument("--section-id", default=None)
+    p_st_rec.add_argument("--blocker-json", default=None)
+    p_st_rec.set_defaults(func=_cmd_state_record)
+
+    p_st_rv = state_sub.add_parser("recover", help="Run 5-step workspace crash recovery.")
+    p_st_rv.add_argument("--workspace", required=True)
+    p_st_rv.set_defaults(func=_cmd_state_recover)
+
+    p_st_sum = state_sub.add_parser("summary", help="Compute coverage metrics from SQLite.")
+    p_st_sum.add_argument("--workspace", required=True)
+    p_st_sum.add_argument("--scope-id", default=None)
+    p_st_sum.set_defaults(func=_cmd_state_summary)
+
+    p_pol = sub.add_parser("policy", help="Evaluate read-only vs controlled-write authorization.")
+    pol_sub = p_pol.add_subparsers(dest="policy_cmd", required=True)
+
+    p_pol_chk = pol_sub.add_parser("check", help="Evaluate an action against active scope policy.")
+    p_pol_chk.add_argument("--workspace", required=True)
+    p_pol_chk.add_argument("--action-category", required=True)
+    p_pol_chk.add_argument("--requires-write", action="store_true")
+    p_pol_chk.add_argument("--unknown-action", action="store_true")
+    p_pol_chk.add_argument("--may-autosave", action="store_true")
+    p_pol_chk.add_argument("--scope-id", default=None)
+    p_pol_chk.add_argument("--record-operation-id", default=None)
+    p_pol_chk.set_defaults(func=_cmd_policy_check)
 
     return parser
 

@@ -3,9 +3,39 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
+
+from ops.state import StateError, compute_coverage
 
 
 VALID_EVENTS = ("user-prompt", "post-write", "stop")
+
+_IN_PROGRESS_COUNT_RE = re.compile(r"(?m)^in_progress_operations:\s*(\d+)\s*$")
+_PENDING_COUNT_RE = re.compile(r"(?m)^pending_operations:\s*(\d+)\s*$")
+_OP_STATUS_LINE_RE = re.compile(r"\bOP-\d{6,}\b.*\b(?:in_progress|pending)\b")
+
+
+def _has_open_work(workspace: Path, summary_text: str) -> bool:
+    db_file = workspace / "state.sqlite"
+    if db_file.is_file():
+        try:
+            cov = compute_coverage(workspace)
+            return bool(cov["in_progress_operations"] > 0 or cov["pending_operations"] > 0)
+        except StateError:
+            pass
+
+    if not summary_text:
+        return False
+    in_prog_match = _IN_PROGRESS_COUNT_RE.search(summary_text)
+    pending_match = _PENDING_COUNT_RE.search(summary_text)
+    if in_prog_match or pending_match:
+        in_prog = int(in_prog_match.group(1)) if in_prog_match else 0
+        pending = int(pending_match.group(1)) if pending_match else 0
+        if in_prog > 0 or pending > 0:
+            return True
+        # Numeric summary says 0/0; only flag if explicit OP-xxxxxx open line exists.
+        return bool(_OP_STATUS_LINE_RE.search(summary_text))
+    return bool(_OP_STATUS_LINE_RE.search(summary_text))
 
 
 def run_hook(event: str, workspace: Path | None = None) -> str:
@@ -36,9 +66,9 @@ def run_hook(event: str, workspace: Path | None = None) -> str:
         )
 
     # stop event
-    if summary_text and ("in_progress" in summary_text or "pending" in summary_text):
+    if _has_open_work(workspace, summary_text):
         return (
-            "[enterprise-manual-ops] Warning: workspace progress-summary.md still shows pending/in_progress "
+            "[enterprise-manual-ops] Warning: workspace still has pending/in_progress "
             "operations. Persist checkpoint before ending session."
         )
     return ""

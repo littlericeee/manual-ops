@@ -18,7 +18,10 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from ops import state
 from ops.policy import evaluate_action
-from tests.test_contracts import make_evidence, make_operation, make_scope
+try:
+    from tests.test_contracts import make_evidence, make_operation, make_scope
+except ImportError:
+    from test_contracts import make_evidence, make_operation, make_scope
 
 
 class StateTests(unittest.TestCase):

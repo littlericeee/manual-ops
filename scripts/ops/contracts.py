@@ -424,7 +424,9 @@ def validate_cross_references(
                         message="ui_observed/outcome_verified requires visible_ui or observed_action evidence.",
                     )
                 )
-        if vlevel == "outcome_verified" and op["requires_write"]:
+        if vlevel == "outcome_verified" and (
+            op["requires_write"] or op["action_category"] in WRITE_ACTIONS
+        ):
             if access_mode != "controlled_write" or op["action_category"] not in allowed_actions:
                 errors.append(
                     ValidationErrorItem(
