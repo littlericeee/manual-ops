@@ -10,7 +10,7 @@
 [![LLM Agnostic](https://img.shields.io/badge/LLM-Agnostic-6366f1.svg)](#与其他-ai-工具的协同)
 [![Open Source](https://img.shields.io/badge/Open%20Source-MIT-16a34a.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
-[![CI](https://github.com/OWNER/manual-ops/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+[![CI](https://github.com/littlericeee/manual-ops/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 
 <br>
 
@@ -104,7 +104,7 @@ flowchart LR
 ## 安装与环境检查
 
 ```bash
-git clone https://github.com/OWNER/manual-ops.git
+git clone https://github.com/littlericeee/manual-ops.git
 cd manual-ops
 
 python3 -m venv .venv

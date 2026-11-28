@@ -13,7 +13,7 @@
 ## 本地开发环境
 
 ```bash
-git clone https://github.com/OWNER/manual-ops.git
+git clone https://github.com/littlericeee/manual-ops.git
 cd manual-ops
 
 python3 -m venv .venv
