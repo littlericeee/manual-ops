@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import re
+import site
+import sys
 from typing import Any
 from urllib.parse import urljoin
 
@@ -20,7 +22,20 @@ except ImportError:  # pragma: no cover - fallback for jsonschema < 4.18
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CONTRACTS_DIR = REPO_ROOT / "contracts"
+
+
+def resolve_default_contracts_dir() -> Path:
+    """Locate contract assets in a source checkout or installed wheel."""
+    candidates = (
+        REPO_ROOT / "contracts",
+        Path(sys.prefix) / "share" / "manual-ops" / "contracts",
+        Path(site.USER_BASE) / "share" / "manual-ops" / "contracts",
+    )
+    for candidate in candidates:
+        if (candidate / "scope.schema.json").is_file():
+            return candidate
+    searched = ", ".join(str(candidate) for candidate in candidates)
+    raise FileNotFoundError(f"Manual-ops contract assets not found; searched: {searched}")
 
 SCHEMA_FILES: dict[str, str] = {
     "scope": "scope.schema.json",
@@ -73,7 +88,7 @@ def _load_all_schemas(contracts_dir: Path) -> dict[str, dict[str, Any]]:
 
 def load_registry(contracts_dir: Path | None = None) -> tuple[dict[str, dict[str, Any]], Any]:
     """Load local JSON Schemas without making network requests."""
-    cdir = contracts_dir or DEFAULT_CONTRACTS_DIR
+    cdir = contracts_dir or resolve_default_contracts_dir()
     schemas_by_file = _load_all_schemas(cdir)
     if HAS_REFERENCING:
         registry = Registry()

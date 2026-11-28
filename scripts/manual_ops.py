@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -747,6 +748,12 @@ def _absolute_executable(value: str) -> Path:
 
 def _installed_hook_entry(python: Path, event: str) -> dict[str, Any]:
     entrypoint = (SCRIPTS_DIR / "hook_entry.py").resolve()
+    if not entrypoint.is_file():
+        spec = importlib.util.find_spec("hook_entry")
+        origin = Path(spec.origin).resolve() if spec is not None and spec.origin else None
+        if origin is None or not origin.is_file():
+            raise FileNotFoundError("Installed hook entrypoint hook_entry.py could not be located")
+        entrypoint = origin
     command = (
         f"{json.dumps(str(python), ensure_ascii=False)} "
         f"{json.dumps(str(entrypoint), ensure_ascii=False)} {event}"
@@ -798,7 +805,11 @@ def _cmd_install_hooks(args: argparse.Namespace) -> int:
         except (OSError, json.JSONDecodeError) as exc:
             print(f"Error: cannot read existing hook config {target}: {exc}", file=sys.stderr)
             return EXIT_CONTRACT
-    merged = _merge_hook_config(existing, python)
+    try:
+        merged = _merge_hook_config(existing, python)
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return EXIT_INTEGRITY
     rendered = json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
     if args.dry_run:
         print(rendered, end="")

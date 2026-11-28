@@ -5,7 +5,9 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import platform
+import site
 import shutil
+import sys
 from typing import Any
 
 
@@ -15,13 +17,28 @@ OPTIONAL_MODULES = ("playwright", "pymupdf", "pytest", "ruff")
 EXTERNAL_EXECUTABLES = ("libreoffice", "soffice", "pdftoppm", "mutool", "pandoc")
 
 
+def resolve_default_skills_dir() -> Path:
+    """Locate vendored skills in a source checkout or installed wheel."""
+    candidates = (
+        REPO_ROOT / "vendor" / "skills",
+        Path(sys.prefix) / "share" / "manual-ops" / "vendor" / "skills",
+        Path(site.USER_BASE) / "share" / "manual-ops" / "vendor" / "skills",
+    )
+    for candidate in candidates:
+        if (candidate / "app-docs" / "SKILL.md").is_file():
+            return candidate
+    searched = ", ".join(str(candidate) for candidate in candidates)
+    raise FileNotFoundError(f"Manual-ops vendored skills not found; searched: {searched}")
+
+
 def collect_capabilities(
     repo_root: Path | None = None,
     skills_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Probe Python modules, external tools, and vendored skills without exposing secrets."""
-    root = repo_root or REPO_ROOT
-    sdir = skills_dir or (root / "vendor" / "skills")
+    sdir = skills_dir or (
+        repo_root / "vendor" / "skills" if repo_root is not None else resolve_default_skills_dir()
+    )
 
     core = {mod: importlib.util.find_spec(mod) is not None for mod in CORE_MODULES}
     optional = {mod: importlib.util.find_spec(mod) is not None for mod in OPTIONAL_MODULES}

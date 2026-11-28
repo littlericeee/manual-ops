@@ -27,7 +27,14 @@ manual-ops = "manual_ops:main"
 
 [tool.setuptools]
 package-dir = {"" = "scripts"}
-py-modules = ["manual_ops"]
+py-modules = ["manual_ops", "hook_entry"]
+
+[tool.setuptools.data-files]
+"share/manual-ops/contracts" = ["contracts/*.schema.json", "contracts/cli.yaml"]
+"share/manual-ops/vendor/skills/app-docs" = [
+  "vendor/skills/app-docs/SKILL.md",
+  "vendor/skills/app-docs/LICENSE",
+]
 
 [tool.setuptools.packages.find]
 where = ["scripts"]
