@@ -1,0 +1,252 @@
+contract_version: "1.0.0"
+cli_entrypoint: scripts/manual_ops.py
+
+exit_codes:
+  0: success
+  2: invalid_arguments
+  10: contract_or_semantic_validation_failed
+  11: policy_or_authorization_blocked
+  12: integrity_or_geometry_error
+  13: optional_capability_missing
+  14: sanitization_violation
+
+commands:
+  doctor:
+    status: implemented
+    summary: Probe Python dependencies, optional browser/PDF renderers, and system tools without reading secrets.
+    args:
+      - name: --json
+        type: flag
+        required: false
+        description: Output capability report as JSON.
+
+  validate:
+    status: implemented
+    summary: Validate a JSON artifact against its contract schema and semantic invariants.
+    args:
+      - name: --kind
+        type: option
+        choices: [scope, operation, evidence, qa, release, prd, template-profile]
+        required: true
+        description: Contract kind to validate against.
+      - name: file
+        type: positional
+        required: true
+        description: Path to JSON document.
+
+  sanitize-check:
+    status: implemented
+    summary: Scan a directory for private IPs, personal local paths, credential patterns, sensitive filenames, and optional blocklist terms.
+    args:
+      - name: target_dir
+        type: positional
+        required: true
+        description: Directory to scan.
+      - name: --blocklist-file
+        type: option
+        required: false
+        description: Optional file containing forbidden terms (one per line).
+
+  hook:
+    status: implemented
+    summary: Emit lightweight lifecycle reminders (progress summary, verification prompt, unclosed operation warnings) without touching secrets.
+    args:
+      - name: event
+        type: positional
+        choices: [session-start, user-prompt, pre-tool-use, post-tool-use, pre-compact, stop, session-end, post-write]
+        required: true
+        description: Lifecycle hook event name.
+      - name: --workspace
+        type: option
+        required: false
+        description: Optional external workspace directory.
+
+  install-hooks:
+    status: implemented
+    summary: Install and merge absolute-path lifecycle hooks for Codex or Claude Code.
+    args:
+      - name: --host
+        type: option
+        choices: [codex, claude]
+        required: true
+      - name: --scope
+        type: option
+        choices: [user, project]
+        required: false
+        default: project
+      - name: --project-dir
+        type: option
+        required: false
+      - name: --dry-run
+        type: flag
+        required: false
+      - name: --python
+        type: option
+        required: false
+
+  init:
+    status: implemented
+    summary: Initialize an external workspace (SQLite state DB, directories, and readable views).
+    args:
+      - name: workspace
+        type: positional
+        required: true
+        description: External workspace directory path.
+
+  scope:
+    status: implemented
+    summary: Register or inspect scope versions and module denominators.
+    subcommands:
+      register:
+        args:
+          - name: --workspace
+            type: option
+            required: true
+          - name: file
+            type: positional
+            required: true
+      show:
+        args:
+          - name: --workspace
+            type: option
+            required: true
+          - name: --scope-id
+            type: option
+            required: false
+
+  state:
+    status: implemented
+    summary: Allocate IDs, upsert operations, register evidence, claim/record outcomes, compute coverage, and recover workspace.
+    subcommands:
+      next-id:
+        args: [--workspace, --kind]
+      upsert-op:
+        args: [--workspace, file]
+      register-evidence:
+        args: [--workspace, file]
+      claim:
+        args: [--workspace, --scope-id, --module-id]
+      record:
+        args: [--workspace, --operation-id, --task-status, --verification-level, --gap, --evidence-id, --na-reason, --section-id, --blocker-json]
+      recover:
+        args: [--workspace]
+      summary:
+        args: [--workspace, --scope-id]
+
+  policy:
+    status: implemented
+    summary: Evaluate read-only vs controlled-write authorization before executing UI actions.
+    subcommands:
+      check:
+        args: [--workspace, --action-category, --requires-write, --unknown-action, --may-autosave, --scope-id, --record-operation-id]
+
+  capture:
+    status: implemented
+    summary: Capture same-session Playwright viewport screenshots (scale="css") and stable DOM bounding boxes (--selector takes SELECTOR LABEL).
+    subcommands:
+      live:
+        args: [--workspace, --url, --output-raw, --selector, --selectors-json, --evidence-id, --capture-id, --session-id, --page-id, --operation-id, --evidence-type, --supports-claim, --viewport-width, --viewport-height, --device-scale-factor, --profile-dir, --headed, --channel, --click, --scroll-to, --full-page, --action-category, --requires-write, --register, --out-json]
+      login:
+        args: [--profile-dir, --url, --channel, --viewport-width, --viewport-height]
+
+  image:
+    status: implemented
+    summary: Produce field-level red-box annotated images (max 2 boxes, no full-page boxes) with optional on-demand redaction/crop while preserving raw image SHA256.
+    subcommands:
+      annotate:
+        args: [--workspace, --raw-path, --output-path, --annotations-json, --from-evidence-json, --redactions-json, --crop-json, --pad-px, --stroke-px, --attach-evidence-json]
+
+  prd:
+    status: implemented
+    summary: Optional per-module PRD import, metadata listing, and bounded on-demand section reading (external_doc only).
+    subcommands:
+      import:
+        args: [--workspace, --module-id, --title, --file, --version]
+      list:
+        args: [--workspace, --module-id]
+      read:
+        args: [--workspace, --prd-id, --section-index, --query, --max-chars]
+
+  template:
+    status: implemented
+    summary: List built-in profiles, extract a profile from a reference manual, or inspect a custom DOCX template.
+    subcommands:
+      list:
+        args: []
+      show:
+        args:
+          - name: --preset
+            type: option
+            choices: [modern-saas, enterprise-sop, quickstart-guide, compliance-audit]
+            required: true
+          - name: --locale
+            type: option
+            choices: [zh-CN, en-US]
+            required: false
+            default: zh-CN
+      extract:
+        args:
+          - name: --workspace
+            type: option
+            required: true
+          - name: --reference
+            type: option
+            required: true
+          - name: --locale
+            type: option
+            choices: [zh-CN, en-US]
+            required: false
+          - name: --profile-id
+            type: option
+            required: false
+          - name: --out-json
+            type: option
+            required: false
+      inspect:
+        args:
+          - name: --workspace
+            type: option
+            required: true
+          - name: --template
+            type: option
+            required: true
+          - name: --locale
+            type: option
+            choices: [zh-CN, en-US]
+            required: false
+            default: zh-CN
+          - name: --profile-id
+            type: option
+            required: false
+          - name: --out-json
+            type: option
+            required: false
+
+  doc:
+    status: implemented
+    summary: Parse constrained Markdown AST, verify evidence claim anchors, and incrementally rebuild complete section-level DOCX candidates as each feature finishes.
+    subcommands:
+      build:
+        args: [--workspace, --section-title, --md, --output-docx, --evidences-json, --gaps-json, --include-gaps-appendix, --template-docx, --template-preset, --template-profile, --locale, --strict-structure, --doc-version, --role-alias, --out-json]
+
+  qa:
+    status: implemented
+    summary: Render DOCX pages via optional external renderers and record page-level QA verdicts.
+    subcommands:
+      render:
+        args: [--docx, --output-dir]
+      record:
+        args: [--workspace, --qa-id, --release-id, --artifact, --engine, --version, --os-platform, --fonts-note, --pages-json, --verdict]
+
+  release:
+    status: implemented
+    summary: Finalize immutable release directories and atomically switch current.json pointer.
+    subcommands:
+      stage:
+        args: [--workspace, --release-id, --scope-id, --scope-json, --coverage-json, --gaps-json, --sources-json, --artifact, --allow-with-gaps]
+      promote:
+        args: [--workspace, --release-id]
+      recover:
+        args: [--workspace]
+      export:
+        args: [--workspace, --release-id, --export-dir]

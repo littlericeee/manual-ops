@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "python3 \"${MANUAL_OPS_HOME}/scripts/hook_entry.py\" session-start", "timeout": 30}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "python3 \"${MANUAL_OPS_HOME}/scripts/hook_entry.py\" user-prompt", "timeout": 30}]}
+    ],
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 \"${MANUAL_OPS_HOME}/scripts/hook_entry.py\" pre-tool-use", "timeout": 30}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "Write|Edit|MultiEdit|apply_patch|Bash", "hooks": [{"type": "command", "command": "python3 \"${MANUAL_OPS_HOME}/scripts/hook_entry.py\" post-tool-use", "timeout": 30}]}
+    ],
+    "PreCompact": [
+      {"hooks": [{"type": "command", "command": "python3 \"${MANUAL_OPS_HOME}/scripts/hook_entry.py\" pre-compact", "timeout": 30}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "python3 \"${MANUAL_OPS_HOME}/scripts/hook_entry.py\" stop", "timeout": 30}]}
+    ],
+    "SessionEnd": [
+      {"hooks": [{"type": "command", "command": "python3 \"${MANUAL_OPS_HOME}/scripts/hook_entry.py\" session-end", "timeout": 30}]}
+    ]
+  }
+}
