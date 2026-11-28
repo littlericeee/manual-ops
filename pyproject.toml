@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "manual-ops"
+version = "0.1.0"
+description = "Deterministic user manual production workflow and toolset for complex web applications."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+  "jsonschema>=4.10",
+  "Pillow>=10.0",
+  "python-docx>=1.1",
+  "PyYAML>=6.0",
+  "markdown-it-py>=3.0",
+]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.45"]
+pdf = ["pymupdf>=1.24"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+manual-ops = "manual_ops:main"
+
+[tool.setuptools]
+package-dir = {"" = "scripts"}
+py-modules = ["manual_ops", "hook_entry"]
+
+[tool.setuptools.data-files]
+"share/manual-ops/contracts" = ["contracts/*.schema.json", "contracts/cli.yaml"]
+"share/manual-ops/vendor/skills/app-docs" = [
+  "vendor/skills/app-docs/SKILL.md",
+  "vendor/skills/app-docs/LICENSE",
+]
+"share/manual-ops/templates/modern-saas" = ["templates/modern-saas/*"]
+"share/manual-ops/templates/enterprise-sop" = ["templates/enterprise-sop/*"]
+"share/manual-ops/templates/quickstart-guide" = ["templates/quickstart-guide/*"]
+"share/manual-ops/templates/compliance-audit" = ["templates/compliance-audit/*"]
+
+[tool.setuptools.packages.find]
+where = ["scripts"]
+include = ["ops*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts"]
