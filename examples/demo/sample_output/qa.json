@@ -1,0 +1,17 @@
+{
+  "artifact_path": "releases/REL-20261127-0001/meridian-risk-desk.docx",
+  "artifact_sha256": "0ba8cb9a6c3f7503d45e8a29ab4f2217349317cfa0ce1d3ef361dadbb0512a12",
+  "checked_at": "2026-11-27T05:49:16Z",
+  "contract_version": "1.0.0",
+  "page_count": 0,
+  "pages": [],
+  "qa_id": "QA-000001",
+  "release_id": "REL-20261127-0001",
+  "renderer": {
+    "engine": "none",
+    "fonts_note": "Renderer not available in portable sample",
+    "os_platform": "synthetic-demo",
+    "version": null
+  },
+  "verdict": "pending_render"
+}

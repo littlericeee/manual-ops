@@ -1,0 +1,67 @@
+{
+  "contract_version": "1.0.0",
+  "profile_id": "TPL-001002",
+  "locale": "en-US",
+  "mode": "builtin",
+  "preset_name": "modern-saas",
+  "base_docx_path": "templates/modern-saas/template.docx",
+  "page_setup": {
+    "paper_size": "Letter",
+    "orientation": "portrait",
+    "margins_cm": {
+      "top": 2.3,
+      "bottom": 2.3,
+      "left": 2.3,
+      "right": 2.3
+    },
+    "header_text": null,
+    "show_page_numbers": false
+  },
+  "typography": {
+    "latin_font": "Calibri",
+    "cjk_font": "Calibri",
+    "body_size_pt": 11.0,
+    "line_spacing": 1.15,
+    "heading_color_hex": "#1E3A8A",
+    "heading_numbering": "decimal"
+  },
+  "document_structure": {
+    "include_cover": true,
+    "include_revision_table": false,
+    "include_toc_placeholder": false,
+    "required_feature_subsections": [
+      "Overview",
+      "Procedure",
+      "Troubleshooting"
+    ],
+    "include_known_gaps_section": false
+  },
+  "figure_rules": {
+    "max_width_inches": 6.0,
+    "alignment": "center",
+    "caption_position": "below",
+    "caption_template": "Figure {n}: {caption}"
+  },
+  "table_rules": {
+    "header_fill_hex": "#1E3A8A",
+    "header_text_hex": "#FFFFFF",
+    "zebra_fill_hex": "#E8EEF7"
+  },
+  "style_mapping": {
+    "h1": "Heading 1",
+    "h2": "Heading 2",
+    "h3": "Heading 3",
+    "h4": "Heading 4",
+    "body": "Normal",
+    "list_ordered": "List Number",
+    "list_bullet": "List Bullet",
+    "table": "Table Grid"
+  },
+  "placeholders": [],
+  "source_metadata": {
+    "source_path": null,
+    "source_sha256": null,
+    "untrusted_reference_data": false,
+    "extraction_warnings": []
+  }
+}

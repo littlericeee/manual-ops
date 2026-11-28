@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://manual-ops.local/contracts/template-profile.schema.json",
+  "title": "Template Profile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "profile_id", "locale", "mode", "preset_name", "base_docx_path", "page_setup", "typography", "document_structure", "figure_rules", "table_rules", "style_mapping", "placeholders", "source_metadata"],
+  "properties": {
+    "contract_version": {"$ref": "common.schema.json#/$defs/contract_version"},
+    "profile_id": {"$ref": "common.schema.json#/$defs/template_profile_id"},
+    "locale": {"enum": ["zh-CN", "en-US"]},
+    "mode": {"enum": ["builtin", "reference_extracted", "custom_template"]},
+    "preset_name": {"anyOf": [{"enum": ["modern-saas", "enterprise-sop", "quickstart-guide", "compliance-audit"]}, {"type": "null"}]},
+    "base_docx_path": {"anyOf": [{"$ref": "common.schema.json#/$defs/rel_posix_path"}, {"type": "null"}]},
+    "page_setup": {
+      "type": "object", "additionalProperties": false,
+      "required": ["paper_size", "orientation", "margins_cm", "header_text", "show_page_numbers"],
+      "properties": {
+        "paper_size": {"enum": ["A4", "Letter"]},
+        "orientation": {"enum": ["portrait", "landscape"]},
+        "margins_cm": {
+          "type": "object", "additionalProperties": false, "required": ["top", "bottom", "left", "right"],
+          "properties": {"top": {"type": "number", "exclusiveMinimum": 0}, "bottom": {"type": "number", "exclusiveMinimum": 0}, "left": {"type": "number", "exclusiveMinimum": 0}, "right": {"type": "number", "exclusiveMinimum": 0}}
+        },
+        "header_text": {"type": ["string", "null"]},
+        "show_page_numbers": {"type": "boolean"}
+      }
+    },
+    "typography": {
+      "type": "object", "additionalProperties": false,
+      "required": ["latin_font", "cjk_font", "body_size_pt", "line_spacing", "heading_color_hex", "heading_numbering"],
+      "properties": {
+        "latin_font": {"type": "string", "minLength": 1}, "cjk_font": {"type": "string", "minLength": 1},
+        "body_size_pt": {"type": "number", "minimum": 8, "maximum": 20},
+        "line_spacing": {"type": "number", "minimum": 1.0, "maximum": 2.5},
+        "heading_color_hex": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+        "heading_numbering": {"enum": ["none", "decimal", "chapter_zh"]}
+      }
+    },
+    "document_structure": {
+      "type": "object", "additionalProperties": false,
+      "required": ["include_cover", "include_revision_table", "include_toc_placeholder", "required_feature_subsections", "include_known_gaps_section"],
+      "properties": {
+        "include_cover": {"type": "boolean"}, "include_revision_table": {"type": "boolean"}, "include_toc_placeholder": {"type": "boolean"},
+        "required_feature_subsections": {"type": "array", "items": {"type": "string"}},
+        "include_known_gaps_section": {"type": "boolean"}
+      }
+    },
+    "figure_rules": {
+      "type": "object", "additionalProperties": false, "required": ["max_width_inches", "alignment", "caption_position", "caption_template"],
+      "properties": {"max_width_inches": {"type": "number", "minimum": 1.0, "maximum": 6.5}, "alignment": {"enum": ["center", "left"]}, "caption_position": {"enum": ["below", "above"]}, "caption_template": {"type": "string"}}
+    },
+    "table_rules": {
+      "type": "object", "additionalProperties": false, "required": ["header_fill_hex", "header_text_hex", "zebra_fill_hex"],
+      "properties": {"header_fill_hex": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}, "header_text_hex": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}, "zebra_fill_hex": {"anyOf": [{"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"}, {"type": "null"}]}}
+    },
+    "style_mapping": {
+      "type": "object", "additionalProperties": false, "required": ["h1", "h2", "h3", "h4", "body", "list_ordered", "list_bullet", "table"],
+      "properties": {"h1": {"type": "string", "minLength": 1}, "h2": {"type": "string", "minLength": 1}, "h3": {"type": "string", "minLength": 1}, "h4": {"type": "string", "minLength": 1}, "body": {"type": "string", "minLength": 1}, "list_ordered": {"type": "string", "minLength": 1}, "list_bullet": {"type": "string", "minLength": 1}, "table": {"type": "string", "minLength": 1}}
+    },
+    "placeholders": {"type": "array", "items": {"type": "string"}},
+    "source_metadata": {
+      "type": "object", "additionalProperties": false, "required": ["source_path", "source_sha256", "untrusted_reference_data", "extraction_warnings"],
+      "properties": {"source_path": {"anyOf": [{"$ref": "common.schema.json#/$defs/rel_posix_path"}, {"type": "null"}]}, "source_sha256": {"anyOf": [{"$ref": "common.schema.json#/$defs/sha256"}, {"type": "null"}]}, "untrusted_reference_data": {"type": "boolean"}, "extraction_warnings": {"type": "array", "items": {"type": "string"}}}
+    }
+  }
+}
