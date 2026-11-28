@@ -2,7 +2,7 @@
 
 # Manual Ops
 
-### 面向复杂 Web 应用的可验证 Word（`.docx`）操作手册工作流
+### 面向复杂 Web 应用的 Word（`.docx`）操作手册工作流与 CLI 工具
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Agent Skill](https://img.shields.io/badge/Agent-Skill-0ea5e9.svg)](SKILL.md)
@@ -14,70 +14,67 @@
 
 <br>
 
-对话一长，浏览器 Agent 就忘了前面看过哪些弹窗和页签，漏掉整个模块还报 100%？<br>
-只读环境里摸界面，怕 Agent 手滑点到保存、提交或删除把数据改脏？<br>
-截图要么整屏画个大红框，要么红框和按钮对不上，手改 Word 几轮就排版崩坏？<br>
-手头有 PRD 想参考，又怕整份塞进上下文撑爆窗口、照抄过期文档？<br>
+帮 AI Agent 探索多模块 Web 系统，记录操作级进度、抓取字段级红框截图，并按板块生成可编辑的 Word 手册。
 
-<br>
+**15 组 CLI 命令 · 7 个跨宿主生命周期 Hooks · 3 层只读拦截 · 按板块重建 `.docx`**
 
-**15 组确定性 CLI · 7 个跨宿主生命周期 Hooks · 3 层只读防线 · 按板块增量生成 Word**
-
-[English](README_EN.md) · [核心亮点](#核心亮点) · [从零到生成 Word 完整示例](#从空工作区到生成-word-完整示例) · [快速安装](#安装与环境检查) · [Hooks 接入](#4-7-事件生命周期-hookscodex--claude-code) · [合成样例](#合成样例预览) · [参与贡献](CONTRIBUTING.md)
+[English](README_EN.md) · [核心能力](#核心能力) · [完整运行示例](#从空工作区到生成-word-完整示例) · [安装](#安装与环境检查) · [Hooks](#4-7-事件生命周期-hookscodex--claude-code) · [样例预览](#合成样例预览) · [参与贡献](CONTRIBUTING.md)
 
 </div>
 
-## 跟普通浏览器 Agent 写手册有什么不同
+## 为什么要做这套工具
 
-| 仅靠提示词的浏览器 Agent | Manual Ops |
+用浏览器 Agent 给一个包含几十个页面、页签和弹窗的 Web 系统写操作手册，只靠提示词通常会在几个具体环节出问题：
+
+| 仅靠提示词的常见情况 | Manual Ops 的处理方式 |
 | :--- | :--- |
-| 长对话失忆，漏弹窗、漏页签、漏模块 | 单写者 SQLite（`state.sqlite`）记进度，同步原子输出可读视图，5 步崩溃恢复 |
-| 只数已看过的页面，漏登整个模块也报 100% | 覆盖率分母按声明的 `scope.modules` 和 `expected_page_states` 计算，漏模块则完成率为 `null` |
-| 全靠提示词“不要乱点”，手滑仍会误写 | 无有效 `scope` 拒绝自动点击；只读模式下三层拦截（操作台账核对 + DOM 写意图检查 + 禁用 Service Worker 与拦截写请求） |
-| 全图画大红框、一图七八个框、高分屏错位 | Playwright 同会话 `scale="css"` 抓图 + 三次 DOM 坐标稳定性采样；单图最多 2 个字段级红框，原图 SHA256 锁定 |
-| 反复直接改 `.docx` 二进制文件，排版越改越乱 | 受限 Markdown 写作，每完成一个功能即按大板块全量重建 `.docx`，校验正文锚点与图片哈希 |
-| 生成出 Word 就当成终版发出去 | 区分文件生成与版式验收；缺渲染器时停留在 `candidate`（`pending_render`），导出先走临时目录并标出需人工目视复核的二进制文件 |
+| 对话一长，忘记前面看过哪些弹窗和页签 | 用单写者 SQLite（`state.sqlite`）记录操作进度，每次写入同步原子更新可读视图，支持 5 步崩溃恢复 |
+| 只统计看过的页面，漏掉整个模块仍报 100% | 覆盖率分母包含 `scope` 里声明的全部模块和预期页面态，有未登记模块时 `system_completion_pct` 保持 `null` |
+| 只靠提示词约束只读，误点保存或提交仍有风险 | 缺少有效 `scope` 时拒绝自动点击；只读模式下增加操作台账核对、DOM 写意图检查，并禁用 Service Worker、拦截写请求 |
+| 截图画全图红框、单图红框过多或高分屏错位 | 在同一 Playwright 会话里按 `scale="css"` 抓图并做三次 DOM 坐标稳定性采样；单图最多 2 个字段级红框，原图 SHA256 不覆盖 |
+| 反复直接修改 `.docx` 文件导致格式错乱 | 正文用受限 Markdown 编写，每完成一个功能按大板块重新生成整份 `.docx`，每次构建校验锚点和图片哈希 |
+| 生成出 Word 就直接当成可发布版本 | 区分文件生成与版式验收；缺渲染器时停留在 `candidate`（`pending_render`），导出先走临时目录并列出需人工复核的二进制文件 |
 
-## 核心亮点
+## 核心能力
 
-### 1. 自主探索界面 + 同会话字段级红框截图
-探索基线直接纳入了上游开源的 [app-docs](vendor/skills/app-docs/SKILL.md)（MIT 协议，归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)），帮 Agent 系统性地梳理路由、筛选项、页签、弹窗和表单态。
+### 1. 自主界面探索与字段级红框截图
+探索流程基于内置的 [app-docs](vendor/skills/app-docs/SKILL.md)（MIT 协议，归属说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)），覆盖路由、筛选项、页签、弹窗和表单状态。
 
-`capture live` 在同一个 Playwright 会话里按 `scale="css"` 截屏并读取 `bounding_box()`，先做三次 DOM 坐标稳定性采样再落盘。`image annotate` 只框需要说明的控件：单图最多 2 个红框、单框面积不超过 60%、合计不超过 70%，绝不覆盖原图 `raw_image` 的 SHA256。脱敏涂抹和裁剪按需开启，不在合成数据或非敏感画面上浪费时间。
+`capture live` 在同一个 Playwright 会话里以 `scale="css"` 截屏并读取 `bounding_box()`，先经过三次坐标稳定性采样再写入磁盘。`image annotate` 只框选步骤提到的控件，单图最多 2 个红框，单框面积不超过 60%，合计不超过 70%，且不改动原始截图 `raw_image` 的 SHA256。涂抹脱敏和裁剪按需使用，非敏感或合成界面默认不做额外处理。
 
-### 2. 文件化进度管理与真实覆盖率
-所有目标系统的状态库、截图、可选 PRD 和 Word 产物都放在本仓库之外的独立工作区，避免污染代码仓库。`state.sqlite` 作为唯一真相源，每次变更原子导出两份人眼可读的视图：`progress-summary.md` 和 `pages-snapshot.json`。覆盖率分母包含 `scope` 里声明的全部模块与预期页面态；中断或崩溃后，按 5 步恢复协议续跑，且不会盲目重试结果不明的写操作。
+### 2. 文件化进度管理与覆盖率计算
+目标系统的状态库、截图、可选 PRD 和 Word 产物都放在仓库之外的外部工作区，不混入代码仓。`state.sqlite` 作为唯一状态源，每次变更原子导出两份人眼可读的文件：`progress-summary.md` 和 `pages-snapshot.json`。覆盖率分母固定按 `scope` 声明的模块与 `expected_page_states` 计算。会话中断后可按 5 步恢复，结果不明确的写操作会被标记阻塞，不会自动重试。
 
-### 3. 可选按模块导入 PRD（按需读取，不撑爆上下文）
-仓库本身不内置任何真实业务 PRD。如果目标系统的某些模块有现成 PRD（支持 `.md`、`.txt`、`.docx`），可以用 `prd import` 导入外部工作区：Agent 先用 `prd list` 看章节标题，需要时再用 `prd read --max-chars ...` 按章节或关键词读受限切片；没有 PRD 的模块自动回退到纯界面自主探索。导入的 PRD 统一标为 `evidence_role: "external_doc"` 与 `untrusted_reference_data: true`，只用来找线索，不能放宽写权限，和线上界面不一致时以实际界面为准。
+### 3. 可选按模块导入 PRD
+仓库内不包含任何真实业务 PRD。若目标系统的某些模块有现成 PRD（支持 `.md`、`.txt`、`.docx`），可通过 `prd import` 导入外部工作区。Agent 先用 `prd list` 查看章节目录，需要时用 `prd read --max-chars ...` 按章节号或关键词读取受限片段；没有 PRD 的模块直接按界面自主探索。导入的 PRD 均带有 `evidence_role: "external_doc"` 和 `untrusted_reference_data: true` 标记，只作线索参考，不扩大写权限，与实测界面不一致时以界面为准。
 
 ### 4. 7 事件生命周期 Hooks（Codex & Claude Code）
-长会话里只把提醒写在 `SKILL.md` 容易被遗忘，而且 Codex 不会自动加载 `SKILL.md` 头部声明的 hooks。`manual-ops` 提供了纯 Python 标准库实现的轻量入口（`scripts/hook_entry.py`）、通用模板（`hooks/hooks.json`）以及 `install-hooks` 命令，会自动写入解释器和脚本的绝对路径、与已有配置合并并生成 `.bak` 备份：
+长会话里仅靠 `SKILL.md` 提醒容易失效，且 Codex 不会自动加载 `SKILL.md` 头部的 hooks 配置。本仓库提供只依赖 Python 标准库的入口脚本（`scripts/hook_entry.py`）、通用模板（`hooks/hooks.json`）以及 `install-hooks` 命令，写入解释器和脚本的绝对路径，与已有配置合并并保留 `.bak` 备份：
 
-| 事件 | 触发时机与作用 |
+| 事件 | 行为说明 |
 | :--- | :--- |
-| `SessionStart` | 会话启动时注入只读规则与当前工作区进度摘要（`additionalContext` JSON）。 |
-| `UserPromptSubmit` | 每次提问前提醒只读默认边界，并附带最新进度摘要。 |
-| `PreToolUse` | 检测到 `manual_ops.py capture ... --click` 且没有有效活动 `scope` 时，直接拦截（`permissionDecision: deny`）。 |
-| `PostToolUse` | 写文件或调用 CLI 后提醒登记证据、运行 `validate`、功能完成后重建板块 Word。 |
-| `PreCompact` | 上下文压缩前刷新可读进度视图，并把摘要带入压缩后上下文。 |
-| `Stop` | 仍有 `pending` 或 `in_progress` 操作时阻止结束（`decision: block`），并尊重 `stop_hook_active` 避免死循环。 |
+| `SessionStart` | 会话开始时注入只读规则与当前工作区进度摘要（`additionalContext` JSON）。 |
+| `UserPromptSubmit` | 每轮提问前提示只读默认规则，并附带最新进度摘要。 |
+| `PreToolUse` | 检测到 `manual_ops.py capture ... --click` 且缺少有效活动 `scope` 时拦截（`permissionDecision: deny`）。 |
+| `PostToolUse` | 写文件或执行 CLI 后提示登记证据、运行 `validate`、功能完成后重建板块 Word。 |
+| `PreCompact` | 上下文压缩前刷新可读进度视图，并将进度摘要带入压缩后的上下文。 |
+| `Stop` | 存在 `pending` 或 `in_progress` 操作时阻止结束（`decision: block`），并检查 `stop_hook_active` 避免循环。 |
 | `SessionEnd` | 会话结束前刷新进度视图。 |
 
-因为 `hook_entry.py` 和 `ops/hooks.py` 只依赖标准库，即便宿主调用的是没装第三方包的系统 Python，Hook 也能稳定运行。
+由于 `hook_entry.py` 和 `ops/hooks.py` 不依赖任何第三方包，即使宿主调用的是未安装依赖的系统 Python，Hook 也能正常运行。
 
-### 5. 三层只读防线（以及实际能保证的边界）
-缺少有效 `scope` 时，抓图命令在启动浏览器前就会拒绝自动点击。在 `read_only` 模式下，`capture live` 依次检查三层：
-1. 核对 SQLite 里已登记的 `operation_id`，防止调用方用 `--action-category query` 把写操作降级成只读。
-2. 点击前检查目标 DOM 元素的属性和文案，拦掉提交、保存、删除等写意图控件。
-3. 浏览器上下文禁用 Service Worker（`service_workers="block"`），并在路由层中止 `POST`、`PUT`、`PATCH`、`DELETE` 请求。
+### 5. 三层只读拦截与实际边界
+没有有效活动 `scope` 时，`capture live` 会在启动浏览器前拒绝自动点击。在 `read_only` 模式下依次执行三层检查：
+1. 核对 SQLite 中已登记的 `operation_id`，防止调用方传入 `--action-category query` 将写操作降级。
+2. 点击前检查目标 DOM 元素的属性和文案，拦截提交、保存、删除等写意图控件。
+3. 在浏览器上下文中禁用 Service Worker（`service_workers="block"`），并在路由层中止 `POST`、`PUT`、`PATCH`、`DELETE` 请求。
 
-边界说明：这三层机制能拦住常规写请求和明显的写按钮，但没法防住通过 `GET` 请求或 WebSocket 改数据的业务接口。在敏感环境编写手册时，仍建议配合只读权限测试账号使用。
+边界说明：这三层机制针对常规写请求和常见写按钮，无法拦截通过 `GET` 请求或 WebSocket 修改数据的接口。在敏感环境编写手册时，仍应配合只读账号使用。
 
-### 6. 按板块增量重建 Word、版式 QA 门禁与安全导出
-每完成一个功能，更新对应 Markdown（受限语法 + `<!-- claim:CLM-xxxxxx evidence:EV-xxxxxx type:... -->` 证据锚点），用 `doc build` 重新生成整份大板块 `.docx`，每次构建都会核对正文锚点和图片 SHA256。
+### 6. 按板块重建 Word、版式 QA 与安全导出
+每完成一个功能，更新对应的受限 Markdown 文件（包含 `<!-- claim:CLM-xxxxxx evidence:EV-xxxxxx type:... -->` 证据锚点），再通过 `doc build` 重新生成整份板块 `.docx`，每次构建都会校验锚点引用和图片 SHA256。
 
-候选版本暂存在不可变的 `releases/REL-.../` 目录中。缺少 LibreOffice 和 `pdftoppm`/PyMuPDF 时，QA 停留在 `pending_render`，禁止晋升。渲染验收通过后，`release promote` 用 `os.replace()` 原子切换 `current.json`。`release export` 先在同级临时目录里完成复制与脱敏扫描再原子交付，失败只清临时目录，绝不删除用户已有文件夹；扫描会解包 `.docx` XML、读取图片元数据并在有 PyMuPDF 时抽 `.pdf` 全文，同时把截图和未解析 PDF 记入 `manual_review_required`，提醒人工目视复核。
+候选版本存放在不可变的 `releases/REL-.../` 目录中。缺少 LibreOffice 与 `pdftoppm`/PyMuPDF 时，QA 停留在 `pending_render`，不能晋升。版式验收通过后，`release promote` 通过 `os.replace()` 原子切换 `current.json`。`release export` 先在同级临时目录复制文件并完成脱敏扫描再原子交付，失败时只清理临时目录，不触碰用户已有文件夹。扫描覆盖文本文件、`.docx` 解包 XML、图片元数据以及 `.pdf` 全文（需安装 PyMuPDF），截图和未解析 PDF 会记入 `manual_review_required` 交由人工复核。
 
 ## 系统架构
 
@@ -97,12 +94,12 @@ flowchart LR
 
 ## 合成样例预览
 
-[`examples/demo/sample_output/`](examples/demo/sample_output/) 放了一套针对内置双路径演示应用 `examples/demo/app.py`（Meridian Risk Desk）生成的全合成脱敏样例：
+[`examples/demo/sample_output/`](examples/demo/sample_output/) 中提供了一套基于内置演示应用 `examples/demo/app.py`（Meridian Risk Desk）生成的合成样例：
 
 - 字段级红框示意图（最多 2 个框，不框全图）：
   ![合成交易对手复核列表红框示例](examples/demo/sample_output/meridian-risk-desk-annotated.png)
 - 带证据锚点的板块 Markdown 源文档：[`meridian-risk-desk.md`](examples/demo/sample_output/meridian-risk-desk.md)
-- 自动重建的可编辑 Word 文档：[`meridian-risk-desk.docx`](examples/demo/sample_output/releases/REL-20261127-0001/meridian-risk-desk.docx)
+- 自动生成的可编辑 Word 文档：[`meridian-risk-desk.docx`](examples/demo/sample_output/releases/REL-20261127-0001/meridian-risk-desk.docx)
 - 标为 `candidate` 和 `pending_render` 的发布与验收清单：[`release.json`](examples/demo/sample_output/release.json)、[`qa.json`](examples/demo/sample_output/qa.json)
 
 ## 安装与环境检查
@@ -123,7 +120,7 @@ playwright install chromium
 manual-ops doctor --json
 ```
 
-安装 7 事件生命周期 Hooks（支持 Codex 与 Claude Code，建议先 `--dry-run` 预览）：
+为 Codex 或 Claude Code 安装 7 事件生命周期 Hooks（可先用 `--dry-run` 查看将写入的配置）：
 
 ```bash
 manual-ops install-hooks --host codex --scope project --project-dir /tmp/manual-ops-ws --dry-run
@@ -135,7 +132,7 @@ manual-ops install-hooks --host claude --scope project --project-dir /tmp/manual
 
 ## 从空工作区到生成 Word 完整示例
 
-下面是一套可以直接复制执行的完整闭环，从空目录 `/tmp/manual-ops-demo` 起步，一路走到生成可编辑 `.docx` 并安全导出公开包（整套命令已实测跑通）。
+下面的步骤从空目录 `/tmp/manual-ops-demo` 开始，一路跑到生成可编辑 `.docx` 并导出公开包，可以直接复制执行。
 
 ### 第 1 步：初始化外部工作区并注册 Scope
 
@@ -174,7 +171,7 @@ manual-ops scope register --workspace "$MANUAL_OPS_WORKSPACE" "$MANUAL_OPS_WORKS
 
 ### 第 2 步：（可选）按模块导入 PRD
 
-如果你手头有该模块的 PRD，可以现在导入，Agent 探索时会先看目录再按需读切片；没有 PRD 直接跳过这一步。
+没有 PRD 时跳过即可。
 
 ```bash
 manual-ops prd import \
@@ -189,7 +186,7 @@ manual-ops prd read --workspace "$MANUAL_OPS_WORKSPACE" --prd-id PRD-000001 --qu
 
 ### 第 3 步：准备页面截图（实时抓图或复用样例图）
 
-方式 A（已安装 Playwright，连接内置 Demo 实时抓图并画字段级红框）：
+方式 A（已安装 Playwright，连接内置 Demo 实时抓图并标注字段红框）：
 
 ```bash
 # 先在另一个终端启动 Demo：python3 examples/demo/app.py --host 127.0.0.1 --port 8765 --mode read_only
@@ -210,13 +207,13 @@ manual-ops image annotate \
   --from-evidence-json "$MANUAL_OPS_WORKSPACE/ev-001.json"
 ```
 
-方式 B（暂未安装 Playwright，直接复用仓库里的合成红框图体验后续流程）：
+方式 B（未安装 Playwright，直接复制仓库里的合成红框图）：
 
 ```bash
 cp examples/demo/sample_output/meridian-risk-desk-annotated.png "$MANUAL_OPS_WORKSPACE/screenshots/limits-annotated.png"
 ```
 
-### 第 4 步：编写功能 Markdown 并重建整份板块 Word（`.docx`）
+### 第 4 步：编写功能 Markdown 并生成板块 Word（`.docx`）
 
 ```bash
 cat > "$MANUAL_OPS_WORKSPACE/manuals/01-limits.md" <<'EOF'
@@ -242,7 +239,7 @@ manual-ops doc build \
   --out-json "$MANUAL_OPS_WORKSPACE/manuals/build.json"
 ```
 
-此时 `$MANUAL_OPS_WORKSPACE/manuals/risk-management.docx` 已经生成，可直接用 Word 或 WPS 打开编辑。后续每完成一个新功能（如 `02-alerts.md`），在 `--md` 中追加文件并重跑 `doc build` 即可重建整份板块手册。
+完成后，`$MANUAL_OPS_WORKSPACE/manuals/risk-management.docx` 可以直接用 Word 或 WPS 打开编辑。后续每新增一个功能文件（如 `02-alerts.md`），在 `--md` 中追加路径并重新运行 `doc build` 即可重建整份板块手册。
 
 ### 第 5 步：暂存候选发布、记录 QA 并安全导出
 
@@ -254,12 +251,12 @@ manual-ops release stage \
   --sources-json "$MANUAL_OPS_WORKSPACE/manuals/build.json" \
   --artifact docx "$MANUAL_OPS_WORKSPACE/manuals/risk-management.docx"
 
-# 2. 尝试版式渲染（缺少 LibreOffice 或 pdftoppm 时返回退出码 13，不会伪造通过）
+# 2. 尝试版式渲染（缺少 LibreOffice 或 pdftoppm 时返回退出码 13）
 manual-ops qa render \
   --docx "$MANUAL_OPS_WORKSPACE/releases/REL-20261127-0001/risk-management.docx" \
   --output-dir "$MANUAL_OPS_WORKSPACE/releases/REL-20261127-0001/rendered" || true
 
-# 3. 记录 QA 结论（无渲染器时标为 pending_render；实际核验过渲染图后再用 --engine libreoffice --verdict passed --pages-json ...）
+# 3. 记录 QA 结论（无渲染器时填 pending_render；核验渲染图后再用 --engine libreoffice --verdict passed --pages-json ...）
 manual-ops qa record \
   --workspace "$MANUAL_OPS_WORKSPACE" \
   --release-id REL-20261127-0001 \
@@ -267,35 +264,26 @@ manual-ops qa record \
   --engine none \
   --verdict pending_render
 
-# 4. 导出到新的干净目录（先走临时目录扫描，不碰外部已有文件）
+# 4. 导出到新的干净目录（先走临时目录扫描，不触碰已有文件）
 manual-ops release export \
   --workspace "$MANUAL_OPS_WORKSPACE" \
   --release-id REL-20261127-0001 \
   --export-dir /tmp/manual-ops-demo/bundle
 ```
 
-> 当机器具备渲染器并记录了 `verdict: "passed"` 的 QA 后，运行 `manual-ops release promote --workspace "$MANUAL_OPS_WORKSPACE" --release-id REL-20261127-0001` 即可原子切换 `current.json` 并将上一版归档。
+> 当机器具备渲染器并写入了 `verdict: "passed"` 的 QA 记录后，运行 `manual-ops release promote --workspace "$MANUAL_OPS_WORKSPACE" --release-id REL-20261127-0001` 即可原子切换 `current.json` 并将上一版归档。
 
-## 适用与不适用场景
+## 适用范围
 
-适合：
-- 需要为复杂 Web 应用（SaaS、后台管理系统、风控/运营/财务工作台等）编写可编辑 Word 操作手册的团队或个人；
-- 多轮探索容易漏页、需要在测试或生产只读环境里安全抓图的场景；
-- 希望把探索进度、证据链、文档构建和发布验收全部文件化、可追溯的工作流。
-
-不适合：
-- 纯静态几页的小站点（直接手写或只用上游 `app-docs` 更轻）；
-- 面向开发者的 API / SDK 参考文档（更适合 OpenAPI / Sphinx / TypeDoc）。
+适合需要为多模块 Web 应用（SaaS、后台管理系统、运营或风控工作台等）编写可编辑 Word 手册、且需要防漏页和只读约束的场景。如果只是几页静态页面，直接手写或单独使用 `app-docs` 更省事；如果是面向开发者的 API/SDK 文档，OpenAPI、Sphinx 或 TypeDoc 更合适。
 
 ## 与其他 AI 工具的协同
 
-仓库默认按 Agent Skill 结构组织，Hooks 安装器原生支持 **Codex** 与 **Claude Code**，但核心工作流和 CLI 本身不绑定特定模型：
-- 在 Codex、Claude Code、Cursor、Antigravity 等任意支持终端调用的 Agent 中，直接读取 `SKILL.md` 并调用 `manual-ops` 即可；
-- 也可以不借助 Agent，把 `manual-ops` 当作独立的截图红框标注、Markdown 转 Word 和不可变发布命令行工具使用。
+仓库按 Agent Skill 目录组织，Hooks 安装命令原生支持 Codex 和 Claude Code，核心流程与 CLI 本身不绑定特定模型。在 Cursor、Antigravity 等支持终端调用的 Agent 中直接读取 `SKILL.md` 并调用 `manual-ops` 即可；也可以不经过 Agent，单独将其作为截图红框标注、Markdown 转 Word 和发布校验工具使用。
 
 ## CLI 命令与退出码
 
-全部 15 组命令都声明在 [`contracts/cli.yaml`](contracts/cli.yaml) 中，并按 [`contracts/`](contracts/) 下的 Draft 2020-12 JSON Schema 校验：
+全部 15 组命令声明在 [`contracts/cli.yaml`](contracts/cli.yaml) 中，并按 [`contracts/`](contracts/) 下的 Draft 2020-12 JSON Schema 校验：
 
 - 诊断与 Hooks：`doctor`、`validate`、`sanitize-check`、`hook`、`install-hooks`
 - 工作区状态与策略：`init`、`scope`、`state`、`policy`
@@ -323,8 +311,8 @@ python3 scripts/manual_ops.py sanitize-check .
 
 ## 开源协议与致谢
 
-本项目采用 [MIT License](LICENSE) 开源，可自由使用、修改与分发。
+本项目基于 [MIT License](LICENSE) 发布。
 
-探索基线 [vendor/skills/app-docs/](vendor/skills/app-docs/SKILL.md) 原样纳入自 `jezweb/claude-skills`（MIT License），完整第三方版权说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+探索基线 [vendor/skills/app-docs/](vendor/skills/app-docs/SKILL.md) 纳入自 `jezweb/claude-skills`（MIT License），第三方版权声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-欢迎提 Issue 或 PR，协作方式与脱敏红线请见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+欢迎提交 Issue 或 PR，开发环境与脱敏要求请见 [CONTRIBUTING.md](CONTRIBUTING.md)。

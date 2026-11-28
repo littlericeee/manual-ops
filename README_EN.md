@@ -2,7 +2,7 @@
 
 # Manual Ops
 
-### Verifiable Word (`.docx`) user manual workflow for complex web applications
+### Verifiable Word (`.docx`) user manual workflow and CLI for complex web apps
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Agent Skill](https://img.shields.io/badge/Agent-Skill-0ea5e9.svg)](SKILL.md)
@@ -14,45 +14,42 @@
 
 <br>
 
-Long agent sessions forget which tabs and modals were checked, skip entire modules, and still report 100% done.<br>
-A single stray click on Save, Submit, or Delete can mutate live or UAT data during a read-only run.<br>
-Screenshots get full-page red frames or shifted callout boxes, and hand-patched `.docx` files fall apart.<br>
-Dumping whole PRDs into the prompt bloats context and tempts the agent to copy stale specs instead of checking the UI.<br>
+An Agent Skill and CLI toolset for exploring multi-module web applications, tracking progress on disk, capturing field-level red-box screenshots, and building editable Word manuals.
 
-<br>
+**15 CLI groups · 7 cross-host lifecycle hooks · 3-layer read-only guard · section-level `.docx` rebuilds**
 
-**15 deterministic CLI groups · 7 cross-host lifecycle hooks · 3-layer read-only guard · section-level DOCX rebuilds**
-
-[简体中文](README.md) · [Highlights](#highlights) · [End-to-end walkthrough](#end-to-end-walkthrough-empty-workspace-to-word) · [Install](#install-and-capability-check) · [Hooks](#4-7-event-lifecycle-hooks-for-codex-and-claude-code) · [Sample output](#sample-output) · [Contributing](CONTRIBUTING.md)
+[简体中文](README.md) · [Core capabilities](#core-capabilities) · [End-to-end walkthrough](#end-to-end-walkthrough-empty-workspace-to-word) · [Install](#install-and-capability-check) · [Hooks](#4-7-event-lifecycle-hooks-for-codex-and-claude-code) · [Sample output](#sample-output) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
-## How this differs from prompt-only browser agents
+## Why this exists
+
+When a browser agent documents a web app with dozens of screens, tabs, and modals using prompts alone, six problems come up repeatedly:
 
 | Prompt-only browser agent | Manual Ops |
 | :--- | :--- |
-| Long sessions lose track of pages, tabs, and modals | Single-writer SQLite (`state.sqlite`) authority + atomic readable views (`progress-summary.md`, `pages-snapshot.json`) + 5-step crash recovery |
-| Counts only visited pages, reporting 100% even when whole modules are missing | Denominator includes every declared module and `expected_page_states` from `scope`; unregistered modules keep `system_completion_pct` at `null` |
-| Relies on "please do not click submit" in the prompt | Rejects automatic clicks without a valid `scope`; read-only mode adds SQLite operation checks, pre-click DOM write-intent inspection, Service Worker blocking, and mutating HTTP interception |
-| Full-page red frames, seven boxes on one screen, or HiDPI coordinate drift | Same-session Playwright `scale="css"` capture + 3-sample DOM stability check; hard cap of 2 field-level red boxes per image with immutable `raw_image` SHA256 |
-| Patches binary `.docx` files in place until styles break | Constrained Markdown authoring with full section `.docx` rebuilds after each completed feature, checking claim anchors and image SHA256 on every build |
-| Treats any generated Word file as a finished release | Separates file generation from visual layout QA; stays in `candidate` (`pending_render`) without a renderer, and exports through a sibling temp directory with `manual_review_required` for binary visuals |
+| Long sessions lose track of visited pages and modals | Single-writer SQLite (`state.sqlite`) state with atomic readable views (`progress-summary.md`, `pages-snapshot.json`) and 5-step crash recovery |
+| Counts only visited screens, reporting 100% even when whole modules are missing | Denominator includes every declared module and `expected_page_states` in `scope`; unregistered modules keep `system_completion_pct` at `null` |
+| Relies on prompt wording to avoid accidental writes | Refuses automatic clicks without a valid `scope`; read-only mode checks registered operations in SQLite, inspects DOM write intent before clicking, blocks Service Workers, and aborts mutating HTTP methods |
+| Produces full-page red frames, overcrowded boxes, or HiDPI coordinate drift | Captures viewport screenshots (`scale="css"`) and DOM `bounding_box()` coordinates in one Playwright session after 3-sample stability checks; caps callouts at 2 red boxes per image and leaves `raw_image` SHA256 untouched |
+| Hand-patching `.docx` binaries breaks styles over time | Authors constrained Markdown and rebuilds the full section `.docx` after each completed feature, checking claim anchors and image SHA256 on every build |
+| Treats any generated `.docx` file as a verified release | Separates file generation from layout QA; stays in `candidate` (`pending_render`) without a renderer, and stages exports in a sibling temp directory with `manual_review_required` for binary visuals |
 
-## Highlights
+## Core capabilities
 
-### 1. Autonomous UI exploration and same-session field-level screenshots
+### 1. Autonomous UI exploration and field-level screenshots
 Exploration builds on vendored [app-docs](vendor/skills/app-docs/SKILL.md) (MIT License, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) to walk through routes, filters, tabs, modals, and form states.
 
-`capture live` takes viewport screenshots (`scale="css"`) and measures Playwright `bounding_box()` coordinates in the same session after confirming DOM geometry stability across three samples. `image annotate` draws callout boxes only around target controls (at most 2 red boxes per image, single box `<= 60%`, combined `<= 70%` area) without modifying the original `raw_image` SHA256. Redaction and cropping remain optional on demand.
+`capture live` takes viewport screenshots (`scale="css"`) and measures Playwright `bounding_box()` coordinates in the same session after confirming geometry stability across three samples. `image annotate` draws red boxes only around target controls, with at most 2 boxes per image (at most 60% area for one box, 70% combined) and no changes to the original `raw_image` SHA256. Redaction and cropping stay optional on demand.
 
 ### 2. File-backed progress management and honest coverage
-All target-system SQLite databases, screenshots, optional PRDs, and Word outputs live in an external workspace outside this repository. `state.sqlite` is the single writer, and every mutation atomically refreshes `progress-summary.md` and `pages-snapshot.json`. Coverage denominators include every declared module and `expected_page_states` in the active `scope`. Interrupted sessions recover in five steps without blindly re-running ambiguous write operations.
+All target-system SQLite databases, screenshots, optional PRDs, and Word files stay in an external workspace outside this repository. `state.sqlite` is the single writer, and every write atomically updates `progress-summary.md` and `pages-snapshot.json`. Coverage denominators include every declared module and `expected_page_states` in the active `scope`. Interrupted sessions recover in five steps, marking ambiguous writes as blocked so they are never retried blindly.
 
-### 3. Optional per-module PRD import (on-demand context)
-No real business PRDs are stored in this repository. When a module has a PRD (`.md`, `.txt`, or `.docx`), import it into the external workspace with `prd import`. The agent reads section headings first (`prd list`) and fetches bounded excerpts by section or keyword (`prd read --max-chars ...`). Modules without a PRD fall back to autonomous UI exploration. Imported PRDs carry `evidence_role: "external_doc"` and `untrusted_reference_data: true`: they never grant write permissions and never override observed live UI behavior.
+### 3. Optional per-module PRD import
+This repository does not include any real business PRDs. When a module has a PRD (`.md`, `.txt`, or `.docx`), import it into the external workspace with `prd import`. The agent reads section headings first (`prd list`) and fetches bounded excerpts by section or keyword (`prd read --max-chars ...`). Modules without a PRD fall back to exploring the live UI directly. Imported PRDs carry `evidence_role: "external_doc"` and `untrusted_reference_data: true`: they provide clues for hidden tabs or rules, never grant write permissions, and yield to observed live UI behavior on any conflict.
 
 ### 4. 7-event lifecycle hooks for Codex and Claude Code
-Reminders stored only in `SKILL.md` fade during long sessions, and Codex does not auto-load hooks declared in `SKILL.md` frontmatter. `manual-ops` ships a stdlib-only entrypoint (`scripts/hook_entry.py`), a shared template (`hooks/hooks.json`), and `install-hooks` to merge absolute-path hooks into your Codex or Claude Code config with a `.bak` backup:
+Reminders stored only in `SKILL.md` fade over long sessions, and Codex does not auto-load hooks declared in `SKILL.md` frontmatter. `manual-ops` includes a stdlib-only entrypoint (`scripts/hook_entry.py`), a shared template (`hooks/hooks.json`), and `install-hooks` to merge absolute-path hooks into your Codex or Claude Code config with a `.bak` backup:
 
 | Event | Behavior |
 | :--- | :--- |
@@ -61,23 +58,23 @@ Reminders stored only in `SKILL.md` fade during long sessions, and Codex does no
 | `PreToolUse` | Denies `manual_ops.py capture ... --click` commands when no valid active `scope` exists (`permissionDecision: deny`). |
 | `PostToolUse` | After file writes or CLI calls, reminds the agent to persist evidence, run `validate`, and rebuild the section DOCX. |
 | `PreCompact` | Refreshes readable views and carries progress summary into post-compaction context. |
-| `Stop` | Blocks session exit (`decision: block`) while `pending` or `in_progress` operations remain (respects `stop_hook_active` to prevent loops). |
+| `Stop` | Blocks session exit (`decision: block`) while `pending` or `in_progress` operations remain (respects `stop_hook_active` to avoid loops). |
 | `SessionEnd` | Refreshes readable progress views before exit. |
 
-Because `hook_entry.py` and `ops/hooks.py` use only the Python standard library, hooks keep working even if the host runs a bare system Python outside your `.venv`.
+Because `hook_entry.py` and `ops/hooks.py` use only the Python standard library, hooks keep running even if the host calls a minimal system Python outside your `.venv`.
 
-### 5. Three-layer read-only guard and its real boundary
-Without a registered active `scope`, `capture live` rejects automatic clicks before launching the browser. Under a `read_only` scope, it checks three layers:
+### 5. Three-layer read-only guard and its boundary
+Without a registered active `scope`, `capture live` refuses automatic clicks before launching a browser. Under a `read_only` scope, it checks three layers:
 1. Cross-checks the registered `operation_id` in SQLite so callers cannot downgrade a write operation with `--action-category query`.
 2. Inspects target DOM element attributes and text before clicking, blocking submit or write-intent controls.
 3. Blocks Service Workers (`service_workers="block"`) and aborts `POST`, `PUT`, `PATCH`, and `DELETE` requests in the browser context.
 
-Boundary: these guards block standard mutating HTTP requests and obvious write controls, but they cannot stop a backend that mutates state through `GET` requests or WebSockets. Always pair them with a read-only test account in sensitive environments.
+Boundary: these checks stop standard mutating HTTP requests and obvious write buttons, but they cannot block a server that mutates state through `GET` requests or WebSockets. Pair them with a read-only test account when documenting sensitive environments.
 
-### 6. Section-level incremental Word builds, layout QA, and safe export
-After each feature is documented in constrained Markdown (with `<!-- claim:CLM-xxxxxx evidence:EV-xxxxxx type:... -->` anchors), `doc build` rebuilds the entire section `.docx` from scratch and checks claim references and image SHA256.
+### 6. Section-level Word rebuilds, layout QA, and safe export
+After each feature is written in constrained Markdown (with `<!-- claim:CLM-xxxxxx evidence:EV-xxxxxx type:... -->` anchors), `doc build` rebuilds the full section `.docx` from scratch and checks claim references and image SHA256.
 
-Candidates are staged into immutable `releases/REL-.../` directories. Without LibreOffice plus `pdftoppm` or PyMuPDF, QA stays in `pending_render` and promotion is refused. Once layout QA passes, `release promote` switches `current.json` atomically via `os.replace()`. `release export` builds and scans inside a sibling temp directory first and never deletes an existing user folder on failure. Scanning unpacks `.docx` XML, checks image metadata, extracts `.pdf` text when PyMuPDF is installed, and lists screenshots or unparsed PDFs in `manual_review_required` for human visual inspection.
+Candidates go into immutable `releases/REL-.../` directories. Without LibreOffice plus `pdftoppm` or PyMuPDF, QA stays in `pending_render` and promotion is refused. Once layout QA passes, `release promote` switches `current.json` atomically via `os.replace()`. `release export` copies and scans inside a sibling temp directory first and never deletes an existing user folder on failure. Scanning checks text files, `.docx` XML, image metadata, and `.pdf` text when PyMuPDF is installed, and lists screenshots or unparsed PDFs in `manual_review_required` for human visual review.
 
 ## Architecture
 
@@ -135,7 +132,7 @@ manual-ops install-hooks --host claude --scope project --project-dir /tmp/manual
 
 ## End-to-end walkthrough: empty workspace to Word
 
-You can copy and run the steps below from an empty `/tmp/manual-ops-demo` directory to produce an editable `.docx` and a sanitized export bundle.
+You can copy and run the commands below starting from an empty `/tmp/manual-ops-demo` directory to generate an editable `.docx` and a sanitized export bundle.
 
 ### Step 1: Initialize an external workspace and register a scope
 
@@ -210,13 +207,13 @@ manual-ops image annotate \
   --from-evidence-json "$MANUAL_OPS_WORKSPACE/ev-001.json"
 ```
 
-Option B (without Playwright, reusing the synthetic sample screenshot):
+Option B (without Playwright, copying the synthetic sample screenshot):
 
 ```bash
 cp examples/demo/sample_output/meridian-risk-desk-annotated.png "$MANUAL_OPS_WORKSPACE/screenshots/limits-annotated.png"
 ```
 
-### Step 4: Author feature Markdown and build the section `.docx`
+### Step 4: Write feature Markdown and build the section `.docx`
 
 ```bash
 cat > "$MANUAL_OPS_WORKSPACE/manuals/01-limits.md" <<'EOF'
@@ -279,19 +276,11 @@ manual-ops release export \
 
 ## Where it fits
 
-Good fit:
-- Teams or solo PMs documenting multi-module web apps (SaaS tools, admin consoles, risk, operations, or finance desks) into editable Word manuals.
-- Long exploration runs where missed pages, accidental writes, or broken formatting are real risks.
-
-Not a good fit:
-- Small static sites with a few pages (hand-writing or plain `app-docs` is faster).
-- Developer API or SDK references (use OpenAPI, Sphinx, or TypeDoc instead).
+Use `manual-ops` when documenting multi-module web applications (SaaS products, admin consoles, risk, operations, or finance tools) into editable Word manuals where missed pages and read-only safety matter. For a small static site, hand-writing or plain `app-docs` is simpler; for developer API or SDK references, OpenAPI, Sphinx, or TypeDoc are better tools.
 
 ## Working with different AI tools
 
-The repository follows the Agent Skill layout and ships native hook installation for **Codex** and **Claude Code**, while the workflow and CLI stay model-agnostic:
-- Any coding agent with terminal access (Codex, Claude Code, Cursor, Antigravity, etc.) can read `SKILL.md` and run `manual-ops`.
-- You can also use `manual-ops` directly from the shell as a standalone screenshot callout, Markdown-to-DOCX, and immutable release tool.
+The repository follows the Agent Skill layout and ships native hook installation for Codex and Claude Code, while the workflow and CLI remain model-agnostic. Any coding agent with terminal access (Cursor, Antigravity, Codex, Claude Code, etc.) can read `SKILL.md` and run `manual-ops`. You can also call `manual-ops` directly from the shell as a standalone screenshot callout, Markdown-to-DOCX, and release verification tool.
 
 ## CLI command groups and exit codes
 
