@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://manual-ops.local/contracts/release.schema.json",
+  "title": "Immutable Release Manifest Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "release_id",
+    "scope_id",
+    "scope_version",
+    "lifecycle",
+    "release_dir",
+    "created_at",
+    "supersedes",
+    "coverage_summary",
+    "explicit_gaps",
+    "sources",
+    "artifacts",
+    "qa_ref",
+    "allow_with_gaps"
+  ],
+  "properties": {
+    "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
+    "release_id": { "$ref": "common.schema.json#/$defs/release_id" },
+    "scope_id": { "$ref": "common.schema.json#/$defs/scope_id" },
+    "scope_version": { "type": "integer", "minimum": 1 },
+    "lifecycle": { "$ref": "common.schema.json#/$defs/release_lifecycle" },
+    "release_dir": {
+      "allOf": [
+        { "$ref": "common.schema.json#/$defs/rel_posix_path" },
+        { "type": "string", "pattern": "^releases/REL-" }
+      ]
+    },
+    "created_at": { "$ref": "common.schema.json#/$defs/iso_datetime" },
+    "supersedes": {
+      "anyOf": [
+        { "$ref": "common.schema.json#/$defs/release_id" },
+        { "type": "null" }
+      ]
+    },
+    "coverage_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total_operations",
+        "completed_operations",
+        "outcome_verified_operations",
+        "unresolved_gaps",
+        "blocked_operations",
+        "navigation_discovery"
+      ],
+      "properties": {
+        "total_operations": { "type": "integer", "minimum": 0 },
+        "completed_operations": { "type": "integer", "minimum": 0 },
+        "outcome_verified_operations": { "type": "integer", "minimum": 0 },
+        "unresolved_gaps": { "type": "integer", "minimum": 0 },
+        "blocked_operations": { "type": "integer", "minimum": 0 },
+        "navigation_discovery": { "$ref": "common.schema.json#/$defs/navigation_discovery" }
+      }
+    },
+    "explicit_gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operation_id", "gap"],
+        "properties": {
+          "operation_id": { "$ref": "common.schema.json#/$defs/operation_id" },
+          "gap": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256"],
+        "properties": {
+          "path": { "$ref": "common.schema.json#/$defs/rel_posix_path" },
+          "sha256": { "$ref": "common.schema.json#/$defs/sha256" }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["format", "path", "sha256"],
+        "properties": {
+          "format": { "type": "string", "enum": ["md", "docx", "pdf"] },
+          "path": { "$ref": "common.schema.json#/$defs/rel_posix_path" },
+          "sha256": { "$ref": "common.schema.json#/$defs/sha256" }
+        }
+      }
+    },
+    "qa_ref": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["qa_id", "artifact_sha256", "verdict"],
+          "properties": {
+            "qa_id": { "$ref": "common.schema.json#/$defs/qa_id" },
+            "artifact_sha256": { "$ref": "common.schema.json#/$defs/sha256" },
+            "verdict": { "$ref": "common.schema.json#/$defs/qa_verdict" }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
+    "allow_with_gaps": { "type": "boolean" }
+  }
+}

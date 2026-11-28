@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://manual-ops.local/contracts/operation.schema.json",
+  "title": "Operation Unit Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "operation_id",
+    "scope_id",
+    "scope_version",
+    "module_id",
+    "page_id",
+    "page_title",
+    "route",
+    "page_state",
+    "action_category",
+    "requires_write",
+    "title",
+    "preconditions",
+    "task_status",
+    "verification_level",
+    "na_reason",
+    "gaps",
+    "blocker",
+    "evidence_ids",
+    "section_id",
+    "updated_at"
+  ],
+  "properties": {
+    "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
+    "operation_id": { "$ref": "common.schema.json#/$defs/operation_id" },
+    "scope_id": { "$ref": "common.schema.json#/$defs/scope_id" },
+    "scope_version": { "type": "integer", "minimum": 1 },
+    "module_id": { "type": "string", "minLength": 1 },
+    "page_id": { "$ref": "common.schema.json#/$defs/page_id" },
+    "page_title": { "type": "string", "minLength": 1 },
+    "route": { "type": "string", "minLength": 1 },
+    "page_state": { "$ref": "common.schema.json#/$defs/page_state_kind" },
+    "action_category": { "$ref": "common.schema.json#/$defs/action_category" },
+    "requires_write": { "type": "boolean" },
+    "title": { "type": "string", "minLength": 1 },
+    "preconditions": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "task_status": { "$ref": "common.schema.json#/$defs/task_status" },
+    "verification_level": { "$ref": "common.schema.json#/$defs/verification_level" },
+    "na_reason": {
+      "anyOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "null" }
+      ]
+    },
+    "gaps": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "blocker": {
+      "anyOf": [
+        { "$ref": "common.schema.json#/$defs/blocker_obj" },
+        { "type": "null" }
+      ]
+    },
+    "evidence_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "common.schema.json#/$defs/evidence_id" }
+    },
+    "section_id": {
+      "anyOf": [
+        { "$ref": "common.schema.json#/$defs/section_id" },
+        { "type": "null" }
+      ]
+    },
+    "updated_at": { "$ref": "common.schema.json#/$defs/iso_datetime" }
+  }
+}

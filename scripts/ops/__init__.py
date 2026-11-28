@@ -1,0 +1,11 @@
+"""Shared constants and exit codes for manual-ops CLI."""
+
+CONTRACT_VERSION = "1.0.0"
+
+EXIT_OK = 0
+EXIT_INVALID_ARGS = 2
+EXIT_CONTRACT = 10
+EXIT_POLICY = 11
+EXIT_INTEGRITY = 12
+EXIT_CAPABILITY = 13
+EXIT_SANITIZE = 14

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://manual-ops.local/contracts/prd.schema.json",
+  "title": "Optional Module PRD Reference Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "prd_id",
+    "module_id",
+    "title",
+    "doc_version",
+    "source_format",
+    "stored_path",
+    "source_sha256",
+    "evidence_role",
+    "sections",
+    "imported_at"
+  ],
+  "properties": {
+    "contract_version": { "$ref": "common.schema.json#/$defs/contract_version" },
+    "prd_id": { "$ref": "common.schema.json#/$defs/prd_id" },
+    "module_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "doc_version": {
+      "anyOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "null" }
+      ]
+    },
+    "source_format": {
+      "type": "string",
+      "enum": ["markdown", "text", "docx"]
+    },
+    "stored_path": { "$ref": "common.schema.json#/$defs/rel_posix_path" },
+    "source_sha256": { "$ref": "common.schema.json#/$defs/sha256" },
+    "evidence_role": {
+      "type": "string",
+      "const": "external_doc"
+    },
+    "sections": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "section_index",
+          "heading",
+          "level",
+          "char_offset",
+          "char_length"
+        ],
+        "properties": {
+          "section_index": { "type": "integer", "minimum": 1 },
+          "heading": { "type": "string", "minLength": 1 },
+          "level": { "type": "integer", "minimum": 1, "maximum": 6 },
+          "char_offset": { "type": "integer", "minimum": 0 },
+          "char_length": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "imported_at": { "$ref": "common.schema.json#/$defs/iso_datetime" }
+  }
+}
