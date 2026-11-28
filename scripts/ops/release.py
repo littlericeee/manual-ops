@@ -18,7 +18,7 @@ from typing import Any
 from ops import CONTRACT_VERSION, EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_INTEGRITY
 from ops.contracts import validate_document
 from ops.images import ImageIntegrityError, ensure_workspace_relative, sha256_file
-from ops.sanitize import scan_directory
+from ops.sanitize import scan_directory_detailed
 
 
 class ReleaseError(Exception):
@@ -514,7 +514,13 @@ def export_public_bundle(workspace_dir: Path, *, release_id: str, export_dir: Pa
     ws = workspace_dir.resolve()
     rel_file, release_doc = _load_release_json(ws, release_id)
     dest_root = export_dir.resolve()
-    dest_root.mkdir(parents=True, exist_ok=True)
+    if dest_root.exists():
+        if not dest_root.is_dir():
+            raise ReleaseError(f"Export path exists and is not a directory: {dest_root}")
+        if any(dest_root.iterdir()):
+            raise ReleaseError(f"Export directory already exists and is non-empty: {dest_root}")
+    dest_root.parent.mkdir(parents=True, exist_ok=True)
+    tmp_root = Path(tempfile.mkdtemp(prefix=".manual-ops-export-", dir=dest_root.parent))
 
     exported_files: list[dict[str, str]] = []
     copy_specs: list[tuple[Path, str | None]] = [(rel_file, None)]
@@ -531,24 +537,32 @@ def export_public_bundle(workspace_dir: Path, *, release_id: str, export_dir: Pa
             actual_src_sha = sha256_file(src_abs)
             if expected_sha is not None and actual_src_sha != expected_sha:
                 raise ReleaseError(f"Artifact SHA256 mismatch during export: {src_abs.name}")
-            dst = dest_root / src_abs.name
+            dst = tmp_root / src_abs.name
             shutil.copy2(src_abs, dst)
             copied_sha = sha256_file(dst)
             if copied_sha != actual_src_sha:
                 raise ReleaseError(f"Copied file SHA256 mismatch: {dst.name}")
             exported_files.append({"path": dst.name, "sha256": copied_sha})
 
-        findings = scan_directory(dest_root)
+        scan_result = scan_directory_detailed(tmp_root)
+        findings = scan_result["findings"]
         if findings:
             summary = "; ".join(f"{f.rule} ({f.path})" for f in findings[:5])
             raise ReleaseError(f"Export bundle failed sanitization check: {summary}")
+
+        if dest_root.exists():
+            dest_root.rmdir()
+        os.replace(tmp_root, dest_root)
     except Exception:
-        shutil.rmtree(dest_root, ignore_errors=True)
+        shutil.rmtree(tmp_root, ignore_errors=True)
         raise
 
+    manual_review_required = scan_result["manual_review_required"]
     return {
         "release_id": release_id,
         "export_dir": str(dest_root),
         "exported_files": exported_files,
-        "sanitized": True,
+        "text_sanitized": True,
+        "manual_review_required": manual_review_required,
+        "sanitized": not manual_review_required,
     }

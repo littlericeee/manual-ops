@@ -255,6 +255,16 @@ class CaptureTests(unittest.TestCase):
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_clicks_without_scope_are_rejected_before_browser_start(self) -> None:
+        with patch("ops.capture.has_playwright") as capability:
+            with self.assertRaises(CapturePolicyError) as caught:
+                capture_live_url(
+                    self.workspace, url="https://example.test", output_raw_path=self.output,
+                    selectors=SELECTORS, click_selectors=[SELECTORS[0]["selector"]], **IDS,
+                )
+        capability.assert_not_called()
+        self.assertIn("scope", caught.exception.decision.reason.lower())
+
     def test_raw_created_during_screenshot_is_preserved(self) -> None:
         screenshot = self.page.screenshot
 
@@ -348,6 +358,7 @@ class CaptureTests(unittest.TestCase):
                 context_options = options if persistent else events[1][1]
                 self.assertEqual(context_options["device_scale_factor"], 2)
                 self.assertEqual(context_options["viewport"], {"width": 1280, "height": 720})
+                self.assertEqual(context_options["service_workers"], "block")
                 self.assertEqual([e[1] for e in page.events if e[0] == "click"],
                                  [item["selector"] for item in SELECTORS])
                 self.assertEqual(len([e for e in page.events if e[0] == "goto"]), 1)

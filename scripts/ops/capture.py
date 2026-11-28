@@ -343,6 +343,22 @@ def capture_live_url(
     and requires an actual executed action before minting observed_action evidence.
     No cookie database or browser storage file is read by this module.
     """
+    if scope is None and click_selectors:
+        reason = "Automatic clicks require a valid scope; capture without scope is screenshot-only."
+        raise CapturePolicyError(
+            PolicyDecision(
+                False,
+                EXIT_POLICY,
+                reason,
+                reason,
+                {
+                    "type": "authorization",
+                    "reason": reason,
+                    "attempts": [],
+                    "resume_when": "Provide a valid scope authorizing the requested click actions.",
+                },
+            )
+        )
     action_category, requires_write = _enforce_operation_alignment(
         scope, operation, action_category, requires_write
     )
@@ -368,8 +384,11 @@ def capture_live_url(
     launch_options: dict[str, Any] = {"headless": headless}
     if urlsplit(url).hostname in ("127.0.0.1", "localhost"):
         launch_options["args"] = ["--no-proxy-server"]
-    context_options = {"viewport": {"width": viewport_width, "height": viewport_height},
-                       "device_scale_factor": device_scale_factor}
+    context_options = {
+        "viewport": {"width": viewport_width, "height": viewport_height},
+        "device_scale_factor": device_scale_factor,
+        "service_workers": "block",
+    }
     read_only_guard = _is_read_only_guarded(scope, action_category, requires_write)
     blocked_requests: list[str] = []
 

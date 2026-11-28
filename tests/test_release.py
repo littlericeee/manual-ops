@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -200,6 +201,8 @@ class ReleaseEngineTests(unittest.TestCase):
         export_ok = Path(self.tmp.name) / "export-ok"
         res = export_public_bundle(self.ws, release_id="REL-20261127-0001", export_dir=export_ok)
         self.assertTrue(res["sanitized"])
+        self.assertTrue(res["text_sanitized"])
+        self.assertEqual(res["manual_review_required"], [])
         exported_names = {p.name for p in export_ok.iterdir()}
         self.assertEqual(exported_names, {"risk.docx", "release.json", "qa.json"})
         self.assertNotIn("state.sqlite", exported_names)
@@ -221,6 +224,41 @@ class ReleaseEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseError, "sanitization"):
             export_public_bundle(self.ws, release_id="REL-20261127-0009", export_dir=export_bad)
         self.assertFalse(export_bad.exists())
+
+    def test_export_rejects_existing_nonempty_directory_without_changes(self) -> None:
+        self._stage("REL-20261127-0001")
+        export_dir = Path(self.tmp.name) / "existing"
+        export_dir.mkdir()
+        existing = export_dir / "keep.bin"
+        existing.write_bytes(b"preserve exactly")
+
+        with self.assertRaisesRegex(ReleaseError, "non-empty"):
+            export_public_bundle(self.ws, release_id="REL-20261127-0001", export_dir=export_dir)
+
+        self.assertEqual(existing.read_bytes(), b"preserve exactly")
+        self.assertEqual([path.name for path in export_dir.iterdir()], ["keep.bin"])
+
+    def test_export_failure_cleans_only_temporary_directory(self) -> None:
+        self._stage("REL-20261127-0001")
+        export_dir = Path(self.tmp.name) / "existing-empty"
+        export_dir.mkdir()
+        real_rmtree = shutil.rmtree
+        removed: list[Path] = []
+
+        def record_rmtree(path, *args, **kwargs):
+            removed.append(Path(path))
+            return real_rmtree(path, *args, **kwargs)
+
+        with patch("ops.release.scan_directory_detailed", side_effect=RuntimeError("scan failed")), \
+             patch("ops.release.shutil.rmtree", side_effect=record_rmtree):
+            with self.assertRaisesRegex(RuntimeError, "scan failed"):
+                export_public_bundle(self.ws, release_id="REL-20261127-0001", export_dir=export_dir)
+
+        self.assertTrue(export_dir.is_dir())
+        self.assertEqual(list(export_dir.iterdir()), [])
+        self.assertNotIn(export_dir, removed)
+        self.assertEqual(len(removed), 1)
+        self.assertFalse(removed[0].exists())
 
 
 if __name__ == "__main__":
