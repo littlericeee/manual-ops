@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -47,20 +48,19 @@ class WheelInstallTests(unittest.TestCase):
             root = Path(tmp)
             wheel_dir = root / "wheelhouse"
             wheel_dir.mkdir()
-            self._run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "wheel",
-                    ".",
-                    "--no-deps",
-                    "--no-build-isolation",
-                    "-w",
-                    str(wheel_dir),
-                ],
-                cwd=REPO_ROOT,
-            )
+            wheel_cmd = [
+                sys.executable,
+                "-m",
+                "pip",
+                "wheel",
+                ".",
+                "--no-deps",
+                "-w",
+                str(wheel_dir),
+            ]
+            if importlib.util.find_spec("setuptools") is not None:
+                wheel_cmd.insert(-2, "--no-build-isolation")
+            self._run(wheel_cmd, cwd=REPO_ROOT)
             wheels = list(wheel_dir.glob("*.whl"))
             self.assertEqual(len(wheels), 1, wheels)
             wheel = wheels[0]

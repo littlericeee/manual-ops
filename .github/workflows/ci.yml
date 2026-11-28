@@ -21,7 +21,7 @@ jobs:
           cache: pip
 
       - name: Install core dependencies
-        run: python3 -m pip install -e .
+        run: python3 -m pip install -e . setuptools
 
       - name: Build wheel
         run: python3 -m pip wheel . --no-deps -w dist
