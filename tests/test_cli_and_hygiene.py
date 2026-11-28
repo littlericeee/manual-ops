@@ -60,7 +60,7 @@ class CliAndHygieneTests(unittest.TestCase):
             self.assertIn("SCOPE_READ_ONLY_WRITE_ACTION", bad.stderr)
 
     def test_hook_cli_resolution_fallback_env_cwd_and_flag(self) -> None:
-        # Unbound: user-prompt emits guardrail reminder, post-write reminds, stop stays silent
+        # Unbound: user-prompt emits guardrail reminder and stop stays silent.
         unbound_prompt = self._run_cli("hook", "user-prompt")
         self.assertEqual(unbound_prompt.returncode, EXIT_OK)
         self.assertIn("[manual-ops]", unbound_prompt.stdout)
@@ -78,13 +78,13 @@ class CliAndHygieneTests(unittest.TestCase):
             self.assertEqual(r1.returncode, EXIT_OK)
             self.assertIn("OP-000001 in_progress", r1.stdout)
 
-            r2 = self._run_cli("hook", "post-write", "--workspace", str(ws))
+            r2 = self._run_cli("hook", "post-tool-use", "--workspace", str(ws))
             self.assertEqual(r2.returncode, EXIT_OK)
-            self.assertIn("section-level DOCX", r2.stdout)
+            self.assertIn("section-level Word", r2.stdout)
 
             r3 = self._run_cli("hook", "stop", "--workspace", str(ws))
             self.assertEqual(r3.returncode, EXIT_OK)
-            self.assertIn("pending/in_progress", r3.stdout)
+            self.assertEqual(json.loads(r3.stdout)["decision"], "block")
 
             # Automatic binding via MANUAL_OPS_WORKSPACE env var (matches SKILL.md hooks)
             env_res = subprocess.run(
@@ -96,7 +96,7 @@ class CliAndHygieneTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(env_res.returncode, EXIT_OK)
-            self.assertIn("pending/in_progress", env_res.stdout)
+            self.assertEqual(json.loads(env_res.stdout)["decision"], "block")
 
             # Automatic binding via cwd when running inside external workspace
             cwd_res = subprocess.run(

@@ -53,13 +53,36 @@ commands:
     args:
       - name: event
         type: positional
-        choices: [user-prompt, post-write, stop]
+        choices: [session-start, user-prompt, pre-tool-use, post-tool-use, pre-compact, stop, session-end, post-write]
         required: true
         description: Lifecycle hook event name.
       - name: --workspace
         type: option
         required: false
         description: Optional external workspace directory.
+
+  install-hooks:
+    status: implemented
+    summary: Install and merge absolute-path lifecycle hooks for Codex or Claude Code.
+    args:
+      - name: --host
+        type: option
+        choices: [codex, claude]
+        required: true
+      - name: --scope
+        type: option
+        choices: [user, project]
+        required: false
+        default: project
+      - name: --project-dir
+        type: option
+        required: false
+      - name: --dry-run
+        type: flag
+        required: false
+      - name: --python
+        type: option
+        required: false
 
   init:
     status: implemented
