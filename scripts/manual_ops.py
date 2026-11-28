@@ -747,7 +747,10 @@ def _absolute_executable(value: str) -> Path:
 
 def _installed_hook_entry(python: Path, event: str) -> dict[str, Any]:
     entrypoint = (SCRIPTS_DIR / "hook_entry.py").resolve()
-    command = f"{json.dumps(str(python))} {json.dumps(str(entrypoint))} {event}"
+    command = (
+        f"{json.dumps(str(python), ensure_ascii=False)} "
+        f"{json.dumps(str(entrypoint), ensure_ascii=False)} {event}"
+    )
     return {"type": "command", "command": command, "timeout": 30}
 
 
