@@ -18,22 +18,21 @@ An Agent Skill and CLI toolset for exploring multi-module web applications, trac
 
 **15 CLI groups · 7 cross-host lifecycle hooks · 3-layer read-only guard · section-level `.docx` rebuilds**
 
-[简体中文](README.md) · [Core capabilities](#core-capabilities) · [End-to-end walkthrough](#end-to-end-walkthrough-empty-workspace-to-word) · [Install](#install-and-capability-check) · [Hooks](#4-7-event-lifecycle-hooks-for-codex-and-claude-code) · [Sample output](#sample-output) · [Contributing](CONTRIBUTING.md)
+[简体中文](README.md) · [Why I built this](#why-i-built-this) · [Core capabilities](#core-capabilities) · [End-to-end walkthrough](#end-to-end-walkthrough-empty-workspace-to-word) · [Install](#install-and-capability-check) · [Hooks](#4-7-event-lifecycle-hooks-for-codex-and-claude-code) · [Sample output](#sample-output) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
-## Why this exists
+## Why I built this
 
-When a browser agent documents a web app with dozens of screens, tabs, and modals using prompts alone, six problems come up repeatedly:
+Whether you are documenting a SaaS workspace, an internal admin console, an operations dashboard, or a financial risk or ERP system with dozens of screens, tabs, filters, and modals, writing a user manual with a browser agent breaks down in predictable ways when you rely on prompts alone:
 
-| Prompt-only browser agent | Manual Ops |
-| :--- | :--- |
-| Long sessions lose track of visited pages and modals | Single-writer SQLite (`state.sqlite`) state with atomic readable views (`progress-summary.md`, `pages-snapshot.json`) and 5-step crash recovery |
-| Counts only visited screens, reporting 100% even when whole modules are missing | Denominator includes every declared module and `expected_page_states` in `scope`; unregistered modules keep `system_completion_pct` at `null` |
-| Relies on prompt wording to avoid accidental writes | Refuses automatic clicks without a valid `scope`; read-only mode checks registered operations in SQLite, inspects DOM write intent before clicking, blocks Service Workers, and aborts mutating HTTP methods |
-| Produces full-page red frames, overcrowded boxes, or HiDPI coordinate drift | Captures viewport screenshots (`scale="css"`) and DOM `bounding_box()` coordinates in one Playwright session after 3-sample stability checks; caps callouts at 2 red boxes per image and leaves `raw_image` SHA256 untouched |
-| Hand-patching `.docx` binaries breaks styles over time | Authors constrained Markdown and rebuilds the full section `.docx` after each completed feature, checking claim anchors and image SHA256 on every build |
-| Treats any generated `.docx` file as a verified release | Separates file generation from layout QA; stays in `candidate` (`pending_render`) without a renderer, and stages exports in a sibling temp directory with `manual_review_required` for binary visuals |
+- After 30 turns, the agent forgets which tabs or modals it already checked and skips entire modules while still reporting "100% done."
+- In a read-only environment, one stray click on a Save, Submit, or Delete button can mutate live or UAT data.
+- Screenshots end up with a giant red box around the whole page, seven overlapping boxes on one screen, or boxes shifted off the target field because HiDPI scaling did not match DOM coordinates.
+- Patching a `.docx` file directly over and over ruins styles, tables, and image sizes, and nobody checks whether pages actually render cleanly before calling the manual finished.
+- Existing PRDs help explain hidden tabs and business rules, yet dumping whole PRDs into the prompt blows up context and tempts the agent to copy stale PRD specs instead of checking the live UI.
+
+`manual-ops` moves those failure points out of prompts and into local files, JSON Schemas, SQLite state, and deterministic CLI checks.
 
 ## Core capabilities
 
