@@ -76,9 +76,7 @@
 - **模式 B（参考已有手册）**：上传一份旧 `.docx` 手册运行 `manual-ops template extract`，自动识别语言、纸张边距、字体颜色、表头底色、图题格式与章节骨架，输出 `template_profile.json` 供确认。
 - **模式 C（自定义 Word 模板）**：上传带公司 Logo、页眉页脚和占位符（`{{SECTION_TITLE}}`、`{{VERSION}}`、`{{DATE}}`、`{{ROLE_ALIAS}}`）的 `.docx`，运行 `manual-ops template inspect` 校验样式映射后直接套用母版生成。
 
-每完成一个功能，更新对应受限 Markdown（带 `<!-- claim:CLM-xxxxxx evidence:EV-xxxxxx type:... -->` 证据锚点），用 `doc build` 重新生成整份板块 `.docx`。面向终端用户的 Word 不输出内部统计行，缺口表默认留在 `state.sqlite` / `release.json`（仅 `compliance-audit` 或显式传 `--include-gaps-appendix` 时附在附录），并对正文中的 AI 过程词或兜底词给出 `prose_warnings` 告警。浏览器抓图同样支持 `capture login`（可见浏览器手动 SSO/扫码登录保存外部 profile）、`--headed`、`--channel` 以及长表单 `--scroll-to` / `--full-page`。
 
-候选版本存放在不可变的 `releases/REL-.../` 目录中。缺少 LibreOffice 与 `pdftoppm`/PyMuPDF 时，QA 停留在 `pending_render`，不能晋升。版式验收通过后，`release promote` 通过 `os.replace()` 原子切换 `current.json`。`release export` 先在同级临时目录复制文件并完成脱敏扫描再原子交付，失败时只清理临时目录，不触碰用户已有文件夹。扫描覆盖文本文件、`.docx` 解包 XML、图片元数据以及 `.pdf` 全文（需安装 PyMuPDF），截图和未解析 PDF 会记入 `manual_review_required` 交由人工复核。
 
 ## 系统架构
 
