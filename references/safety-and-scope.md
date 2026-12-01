@@ -4,7 +4,7 @@
 
 Unless the active `scope` explicitly sets `access_mode: "controlled_write"` and lists the specific write `action_category` inside `allowed_actions`:
 
-- **Read-only is the default**: Browse navigation, inspect tables, open detail drawers, open create/edit forms to observe fields, and expand dropdowns only when doing so has no persistent side effects.
+- **Read-only is the default**: Browse navigation, inspect tables, open detail drawers, open create/edit forms to observe fields, and expand dropdowns only when doing so has no persistent side effects. `POST`/`PUT`/`PATCH`/`DELETE` requests are blocked under `read_only` scopes unless an explicit read-only `POST` endpoint matches `--allow-readonly-post-pattern REGEX` (capture failures report `page_load` vs `post_click`). Without an active `scope`, `capture live` runs screenshot-only under the read-only request guard and rejects `--click` before browser startup.
 - **Forbidden actions by default**: `create`, `update`, `delete`, `import_export`, and `approval` actions are blocked under `read_only` scopes (enforced deterministically by `contracts.py` and `policy` checks).
 - **Unknown action = block**: If a button label or endpoint effect is ambiguous (for example, an action that may trigger a workflow submission, settlement, or audit log), do **not** click it speculatively. Record a `blocker` or `gap` with exact reproduction conditions.
 

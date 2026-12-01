@@ -4,7 +4,7 @@
 
 ## 优先欢迎的贡献方向
 
-1. **宿主 Hooks 适配**：扩展 `install-hooks` 对更多 Agent 宿主（如 Cursor、Windsurf 等）的配置合并支持，保持 `scripts/hook_entry.py` 与 `scripts/ops/hooks.py` 纯 Python 标准库零第三方依赖。
+1. **宿主 Hooks 适配**：扩展 `install-hooks` 对更多 Agent 宿主（如 Cursor、Windsurf 等）的配置合并支持，保持 `scripts/hook_entry.py` 与 `scripts/manual_ops_core/hooks.py` 纯 Python 标准库零第三方依赖。
 2. **渲染与版式 QA 能力**：改善 LibreOffice / PyMuPDF / `pdftoppm` 跨平台探测与逐页排版异常检测（如截断、空白页、图片溢出）。
 3. **只读防线与契约测试**：补充更多真实 Web 场景的 DOM 写意图边界测试、非 ASCII 路径测试或崩溃恢复测试。
 4. **合成 Demo 场景**：在 `examples/demo/` 下补充新的 100% 合成交互场景（例如审批流、导入导出弹窗、多级联动表单），帮助验证抓图与红框规则。

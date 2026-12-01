@@ -10,14 +10,15 @@
 
 ## 2. Constrained Markdown -> Native DOCX
 
-- Parse section Markdown via `markdown-it-py` into native Word headings, ordered steps, tables, callouts, and embedded images with captions.
+- Parse section Markdown via `markdown-it-py` into native Word headings, nested ordered and bullet lists, tables, blockquotes (`说明：` / `Note: `), and embedded images with captions (`caption_position: "above"` or `"below"`, including inline images inside list items, tables, and blockquotes).
 - Unsupported Markdown constructs must fail loudly rather than silently dropping content.
-- Missing image references or hash mismatches against `evidence` records must block the build (`EXIT_INTEGRITY`).
+- Missing image references or hash mismatches against `evidence` records must block the build (`EXIT_INTEGRITY`). When `--evidences-json` is omitted, `doc build` loads registered records from `state.sqlite` automatically.
+- In `zh-CN` locale builds, default labels (revision `初始版本`, blockquotes `说明：`, gap table headers `操作 ID` / `缺口说明`) render in Chinese.
 
 ## 3. Rendering QA Gate (`DOCX Built != Visually Verified`)
 
 - `python-docx` constructs OOXML packages; it has **no layout or pagination engine**.
-- Official layout QA (`qa.schema.json`) requires rendering the exact `.docx` artifact to page images (for example, via LibreOffice + PDF rasterization) and recording per-page visual inspection results bound to `artifact_sha256` and renderer metadata.
+- Official layout QA (`qa.schema.json`) requires rendering the exact `.docx` artifact to page images (for example, via LibreOffice + `pdftoppm` or PyMuPDF; `doctor` reports readiness only when both DOCX-to-PDF and PDF-to-PNG stages are available) and recording per-page visual inspection results (unique page indices with existing PNGs for `passed`) bound to `artifact_sha256` and renderer metadata.
 - **Graceful degradation**: When no layout renderer is installed (`renderer.engine == "none"`), the workflow still delivers a usable `.docx` **candidate**, records `verdict: "pending_render"`, and blocks promotion to `current`.
 
 ## 4. Immutable Release Directories & Atomic `current.json`
