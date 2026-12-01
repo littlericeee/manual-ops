@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Zero-dependency, 100% synthetic dual-path B2B Risk Management demo web app."""
 
 from __future__ import annotations

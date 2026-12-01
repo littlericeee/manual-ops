@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Fail-open standard-library entrypoint for manual-ops lifecycle hooks."""
 
 from __future__ import annotations

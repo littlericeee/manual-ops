@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Unified CLI entrypoint for manual-ops."""
 
 from __future__ import annotations
