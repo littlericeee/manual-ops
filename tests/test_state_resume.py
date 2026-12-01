@@ -115,6 +115,25 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state.list_audit_events(self.workspace), before)
         self.assertEqual(self.snapshot()["evidences"], [evidence])
 
+    def test_evidence_allows_only_append_with_unchanged_source(self):
+        ev = make_evidence(derived_images=[])
+        state.register_evidence(self.workspace, ev)
+        appended = make_evidence()
+        state.register_evidence(self.workspace, appended)
+        self.assertEqual(self.snapshot()["evidences"], [appended])
+        audit = state.list_audit_events(self.workspace)
+        self.assertEqual(audit[-1]["event_type"], "evidence_images_appended")
+        self.assertEqual(audit[-1]["payload"], appended)
+        new_image = {**appended["derived_images"][0], "path": "second.png"}
+        extended = {**appended, "derived_images": [*appended["derived_images"], new_image]}
+        for changes in ({"derived_images": []}, {"derived_images": [new_image]},
+                        {"operation_id": "OP-000004"}, {"session_id": "changed"},
+                        {"raw_image": {**appended["raw_image"], "path": "another.png"}}):
+            with self.subTest(changes=changes), self.assertRaises(state.StateError):
+                state.register_evidence(self.workspace, {**extended, **changes})
+        self.assertEqual(state.list_audit_events(self.workspace), audit)
+        self.assertEqual(state.list_evidences(self.workspace), [appended])
+
     def test_upsert_requires_valid_matching_scope_and_evidence(self):
         with self.assertRaises(state.StateError):
             self.operation()
@@ -258,8 +277,9 @@ class StateTests(unittest.TestCase):
         }])
         state.register_evidence(self.workspace, make_evidence())
         self.operation(task_status="completed", verification_level="ui_observed", evidence_ids=["EV-000001"])
+        state.register_evidence(self.workspace, make_evidence(evidence_id="EV-000002", operation_id="OP-000002"))
         self.operation(operation_id="OP-000002", task_status="completed",
-                       verification_level="outcome_verified", evidence_ids=["EV-000001"])
+                       verification_level="outcome_verified", evidence_ids=["EV-000002"])
         self.operation(operation_id="OP-000003", task_status="in_progress")
         self.operation(operation_id="OP-000004")
         scope = state.get_active_scope(self.workspace)
@@ -327,9 +347,11 @@ class StateTests(unittest.TestCase):
         self.assertAlmostEqual(cov1["page_inspection_rate"], 1 / 3)
 
         # Registering only "list" for MOD-0002 leaves "detail" missing -> cannot be 100%
+        state.register_evidence(self.workspace, make_evidence(
+            evidence_id="EV-000002", operation_id="OP-000002", page_id="PG-000002"))
         self.operation(
             operation_id="OP-000002", module_id="MOD-0002", page_id="PG-000002", page_state="list",
-            task_status="completed", verification_level="ui_observed", evidence_ids=["EV-000001"],
+            task_status="completed", verification_level="ui_observed", evidence_ids=["EV-000002"],
         )
         cov2 = state.compute_coverage(self.workspace)
         self.assertEqual(cov2["unregistered_modules"], [])
@@ -337,9 +359,11 @@ class StateTests(unittest.TestCase):
         self.assertAlmostEqual(cov2["system_completion_pct"], 200.0 / 3.0)
 
         # Completing the remaining expected page state brings completion to 100%
+        state.register_evidence(self.workspace, make_evidence(
+            evidence_id="EV-000003", operation_id="OP-000003", page_id="PG-000003"))
         self.operation(
             operation_id="OP-000003", module_id="MOD-0002", page_id="PG-000003", page_state="detail",
-            task_status="completed", verification_level="ui_observed", evidence_ids=["EV-000001"],
+            task_status="completed", verification_level="ui_observed", evidence_ids=["EV-000003"],
         )
         cov3 = state.compute_coverage(self.workspace)
         self.assertEqual(cov3["missing_expected_page_states"], [])

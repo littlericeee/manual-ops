@@ -13,6 +13,10 @@ VALID_EVENTS = ("session-start", "user-prompt", "pre-tool-use", "post-tool-use",
 EVENT_ALIASES = {"SessionStart": "session-start", "UserPromptSubmit": "user-prompt", "PreToolUse": "pre-tool-use", "PostToolUse": "post-tool-use", "PreCompact": "pre-compact", "Stop": "stop", "SessionEnd": "session-end", "post-write": "post-tool-use"}
 HOST_EVENT_NAMES = {"session-start": "SessionStart", "user-prompt": "UserPromptSubmit", "pre-tool-use": "PreToolUse", "post-tool-use": "PostToolUse", "pre-compact": "PreCompact", "stop": "Stop", "session-end": "SessionEnd"}
 ENV_WORKSPACE = "MANUAL_OPS_WORKSPACE"
+_CLI = r"""(?:^|[\s/\\;"'|&(])(?:manual-ops|manual_ops\.py)["']?(?=\s|$)"""
+_CLI_CALL = re.compile(_CLI)
+_CAPTURE_CALL = re.compile(_CLI + r"""\s+["']?capture(?:["']|\s|$)""")
+_CLICK_FLAG = re.compile(r"""(?:^|[\s"'])--click(?=[\s="'\x60]|$)""")
 _IN_PROGRESS_COUNT_RE = re.compile(r"(?m)^in_progress_operations:\s*(\d+)\s*$")
 _PENDING_COUNT_RE = re.compile(r"(?m)^pending_operations:\s*(\d+)\s*$")
 _OP_STATUS_LINE_RE = re.compile(r"\bOP-\d{6,}\b.*\b(?:in_progress|pending)\b")
@@ -123,14 +127,14 @@ def run_hook(event: str, workspace: Path | None = None, *, payload: dict[str, An
         return progress_context(resolved) if resolved else _UNBOUND_REMINDER
     if normalized == "pre-tool-use":
         command = _tool_text(data)
-        if "manual_ops.py capture" not in command or "--click" not in command:
+        if not (_CAPTURE_CALL.search(command) and _CLICK_FLAG.search(command)):
             return ""
         if resolved is not None and has_active_scope(resolved):
             return ""
         return json.dumps({"hookSpecificOutput": {"hookEventName": host_event, "permissionDecision": "deny", "permissionDecisionReason": "缺少有效 scope，拒绝自动点击。"}}, ensure_ascii=False)
     if normalized == "post-tool-use":
         relevant = data.get("tool_name") in {"Write", "Edit", "MultiEdit", "apply_patch"}
-        if not relevant and "manual_ops.py" not in _tool_text(data):
+        if not relevant and not _CLI_CALL.search(_tool_text(data)):
             return ""
         return _hook_output(host_event, _POST_TOOL_REMINDER)
     if normalized == "pre-compact":

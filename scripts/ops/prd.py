@@ -12,11 +12,14 @@ import tempfile
 from typing import Any
 
 from docx import Document
+from docx.oxml.ns import qn
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
-from ops import CONTRACT_VERSION, EXIT_CONTRACT
+from ops import CONTRACT_VERSION, EXIT_CONTRACT, workspace_locked
 from ops.contracts import validate_document
 
-MODULE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+MODULE_ID_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
 PRD_ID_RE = re.compile(r"^PRD-([0-9]{6,})$")
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 DOCX_HEADING_STYLE_RE = re.compile(r"^Heading\s+([1-6])$", re.IGNORECASE)
@@ -96,7 +99,7 @@ def _validate_module_id(module_id: str) -> str:
     cleaned = module_id.strip()
     if not MODULE_ID_RE.match(cleaned):
         raise PrdError(
-            f"Invalid module_id {module_id!r}; expected pattern ^[A-Za-z0-9._-]+$."
+            f"Invalid module_id {module_id!r}; expected a safe module directory name."
         )
     return cleaned
 
@@ -123,7 +126,16 @@ def _extract_docx_markdown(src_path: Path) -> str:
         raise PrdError(f"Failed to parse DOCX PRD {src_path}: {exc}") from exc
 
     blocks: list[str] = []
-    for para in doc.paragraphs:
+    for element in doc.element.body:
+        if element.tag == qn("w:tbl"):
+            for row in Table(element, doc).rows:
+                cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
+                if any(cells):
+                    blocks.append(" | ".join(cells))
+            continue
+        if element.tag != qn("w:p"):
+            continue
+        para = Paragraph(element, doc)
         text = para.text.strip()
         if not text:
             continue
@@ -135,11 +147,6 @@ def _extract_docx_markdown(src_path: Path) -> str:
         else:
             blocks.append(text)
 
-    for table in doc.tables:
-        for row in table.rows:
-            cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
-            if any(cells):
-                blocks.append(" | ".join(cells))
 
     return "\n\n".join(blocks).strip() + "\n" if blocks else ""
 
@@ -226,6 +233,7 @@ def _index_markdown_sections(markdown_text: str) -> list[dict[str, Any]]:
     return sections
 
 
+@workspace_locked
 def import_prd(
     workspace_dir: Path,
     *,

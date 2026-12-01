@@ -176,8 +176,9 @@ class ImageTests(unittest.TestCase):
         with Image.open(self.output) as image:
             self.assertEqual(image.getpixel((0, 0)), (220, 0, 0))
             self.assertEqual(image.getpixel((7, 7)), (250, 250, 250))
-        self.process(annotations=[annotation(x=90, y=90, width=10, height=10)], pad_px=5)
-        with Image.open(self.output) as image:
+        second = self.workspace / "lower-edge.png"
+        self.process(annotations=[annotation(x=90, y=90, width=10, height=10)], pad_px=5, output_path=second)
+        with Image.open(second) as image:
             self.assertEqual(image.getpixel((99, 99)), (220, 0, 0))
 
     def test_rejects_path_traversal_symlinks_and_raw_overwrite(self) -> None:
@@ -228,25 +229,37 @@ class ImageTests(unittest.TestCase):
             attach_derived_image(evidence, entry)
         self.assertEqual(evidence, original)
 
-    def test_failed_atomic_save_preserves_previous_output_and_cleans_temp(self) -> None:
+    def test_existing_derived_output_is_immutable(self) -> None:
         self.process()
         before = self.output.read_bytes()
-        with patch("ops.images.os.replace", side_effect=OSError("replace failed")):
-            with self.assertRaises(ImageIntegrityError):
-                self.process()
+        with self.assertRaises(ImageIntegrityError):
+            self.process()
         self.assertEqual(self.output.read_bytes(), before)
         self.assertEqual(sorted(path.name for path in self.workspace.iterdir()), ["marked.png", "raw.png"])
 
+    def test_unsupported_links_fallback_and_dangling_symlink(self):
+        import errno
+        with patch("ops.images.os.link", side_effect=OSError(errno.EOPNOTSUPP, "unavailable")):
+            self.assertEqual(self.process()["sha256"], sha256_file(self.output))
+        link = self.workspace / "alias.png"
+        link.symlink_to(self.workspace / "absent.png")
+        with self.assertRaises(ImageIntegrityError):
+            self.process(output_path=link)
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(link.exists())
+
     def test_detects_raw_tampering_during_processing(self) -> None:
         from ops import images
-        replace = images.os.replace
+        verify = images.verify_png_image
 
-        def tamper(source, destination):
-            replace(source, destination)
-            with Image.new("RGB", (100, 100), "black") as changed:
-                changed.save(self.raw)
+        def tamper(path):
+            result = verify(path)
+            if path != self.raw:
+                with Image.new("RGB", (100, 100), "black") as changed:
+                    changed.save(self.raw)
+            return result
 
-        with patch("ops.images.os.replace", side_effect=tamper):
+        with patch("ops.images.verify_png_image", side_effect=tamper):
             with self.assertRaisesRegex(ImageIntegrityError, "changed"):
                 self.process()
 

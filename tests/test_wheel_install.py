@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ class WheelInstallTests(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
             command,
+            env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
             cwd=cwd,
             input=input_text,
             capture_output=True,
@@ -60,7 +62,18 @@ class WheelInstallTests(unittest.TestCase):
             ]
             if importlib.util.find_spec("setuptools") is not None:
                 wheel_cmd.insert(-2, "--no-build-isolation")
-            self._run(wheel_cmd, cwd=REPO_ROOT)
+            # Setuptools writes build/ and egg-info next to its inputs. Build the
+            # working copy in a temporary source tree and test only installed code.
+            source = root / "source"
+            for pattern in ("pyproject.toml", "LICENSE", "README.md", "scripts/*.py", "scripts/ops/*.py",
+                            "contracts/*.json", "contracts/*.yaml", "templates/*/*.docx",
+                            "templates/*/*.json", "templates/*/*.md", "vendor/skills/app-docs/SKILL.md",
+                            "vendor/skills/app-docs/LICENSE"):
+                for item in REPO_ROOT.glob(pattern):
+                    target = source / item.relative_to(REPO_ROOT)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(item, target)
+            self._run(wheel_cmd, cwd=source)
             wheels = list(wheel_dir.glob("*.whl"))
             self.assertEqual(len(wheels), 1, wheels)
             wheel = wheels[0]

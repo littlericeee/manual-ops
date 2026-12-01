@@ -135,6 +135,12 @@ class HookTests(unittest.TestCase):
             )
             payload = json.loads(denied.stdout)["hookSpecificOutput"]
             self.assertEqual(payload["permissionDecision"], "deny")
+            for command in ("manual-ops capture live --click=x", '"/opt/demo/manual-ops" capture live --click x'):
+                data = {"tool_name": "Bash", "tool_input": {"command": command}}
+                pre = self._run_hook("pre-tool-use", data, workspace=workspace)
+                self.assertEqual(json.loads(pre.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+                post = self._run_hook("post-tool-use", data, workspace=workspace)
+                self.assertIn("additionalContext", json.loads(post.stdout)["hookSpecificOutput"])
             ordinary = self._run_hook(
                 "pre-tool-use",
                 {"tool_name": "Bash", "tool_input": {"command": "python -m unittest"}},
@@ -186,6 +192,8 @@ class HookTests(unittest.TestCase):
                             self.assertTrue(Path(hook["command"].split('"')[1]).is_absolute())
                             self.assertIn(str(HOOK_ENTRY), hook["command"])
 
+                        other = {"type": "command", "command": "python /third-party/hook_entry.py session-start"}
+                        config["hooks"]["SessionStart"][-1]["hooks"].append(other)
                         config["custom"] = True
                         config["hooks"]["SessionStart"].insert(
                             0, {"hooks": [{"type": "command", "command": "python other_hook.py"}]}
@@ -196,7 +204,8 @@ class HookTests(unittest.TestCase):
                         merged = json.loads(target.read_text(encoding="utf-8"))
                         self.assertTrue(merged["custom"])
                         entries = merged["hooks"]["SessionStart"]
-                        self.assertEqual(sum("hook_entry.py" in str(item) for item in entries), 1)
+                        self.assertEqual(sum(str(HOOK_ENTRY) in str(item) for item in entries), 1)
+                        self.assertIn(other, [hook for group in entries for hook in group["hooks"]])
                         self.assertTrue(any("other_hook.py" in str(item) for item in entries))
                         self.assertTrue(target.with_name(target.name + ".bak").is_file())
 

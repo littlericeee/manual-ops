@@ -113,6 +113,29 @@ class BuiltinTemplateTests(unittest.TestCase):
 
 
 class ReferenceExtractionTests(unittest.TestCase):
+    def test_fixed_line_spacing_and_missing_template_properties(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = Document()
+            style = doc.styles["Normal"]
+            style.name = "Body custom"
+            style.font.size = Pt(12)
+            style.paragraph_format.line_spacing = Pt(18)
+            doc.styles["Heading 1"].delete()
+            for style in list(doc.styles):
+                if style.type == 3:
+                    style.delete()
+            section = doc.sections[0]
+            section.page_width = section.page_height = section.top_margin = None
+            path = root / "sparse.docx"
+            doc.save(path)
+            profile = inspect_custom_template(root, template_docx=path)
+            self.assertEqual(validate_document("template-profile", profile), [])
+            self.assertEqual(profile["typography"]["line_spacing"], 1.5)
+            self.assertTrue(any("18 pt" in warning for warning in profile["source_metadata"]["extraction_warnings"]))
+            self.assertEqual(profile["page_setup"]["margins_cm"]["top"], 2.54)
+            self.assertEqual(profile["style_mapping"]["table"], "Table Grid")
+
     def test_extracts_zh_and_en_reference_profiles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

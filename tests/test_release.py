@@ -4,10 +4,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -27,11 +30,11 @@ from ops.release import (  # noqa: E402
     render_docx_pages,
     stage_candidate_release,
 )
-from ops.state import init_workspace, list_audit_events, register_scope  # noqa: E402
+from ops.state import init_workspace, list_audit_events, next_id, register_scope, upsert_operation  # noqa: E402
 try:
-    from tests.test_contracts import make_scope
+    from tests.test_contracts import make_operation, make_scope
 except ImportError:
-    from test_contracts import make_scope
+    from test_contracts import make_operation, make_scope
 
 
 class ReleaseEngineTests(unittest.TestCase):
@@ -77,6 +80,7 @@ class ReleaseEngineTests(unittest.TestCase):
 
     def _pass_qa(self, release_id: str, qa_id: str = "QA-000001") -> dict:
         art = self.ws / "releases" / release_id / "risk.docx"
+        Image.new("RGB", (10, 10)).save(art.with_name("page-001.png"))
         return record_layout_qa(
             self.ws,
             qa_id=qa_id,
@@ -89,6 +93,87 @@ class ReleaseEngineTests(unittest.TestCase):
             pages=[{"page_number": 1, "rendered_image_path": f"releases/{release_id}/page-001.png", "status": "pass", "notes": "ok"}],
             verdict="passed",
         )
+
+    def test_qa_lifecycle_explicit_id_and_recovery_of_sqlite_only_drift(self):
+        r1, r2 = "REL-20261127-0001", "REL-20261127-0002"
+        self._stage(r1)
+        self._stage(r2)
+        self._pass_qa(r1, "QA-000075")
+        self.assertEqual(next_id(self.ws, "qa"), "QA-000076")
+        with self.assertRaises(ReleaseContractError):
+            self._pass_qa(r2, "QA-000075")
+        self.assertFalse((self.ws / "releases" / r2 / "qa.json").exists())
+        current = promote_release(self.ws, release_id=r1)
+        before = (self.ws / "releases" / r1 / "qa.json").read_bytes()
+        with self.assertRaises(ReleaseContractError):
+            self._pass_qa(r1, "QA-000077")
+        self.assertEqual((self.ws / "releases" / r1 / "qa.json").read_bytes(), before)
+        with sqlite3.connect(self.ws / "state.sqlite") as db:
+            db.execute("UPDATE releases SET document='{}' WHERE release_id=?", (r1,))
+            db.execute("DELETE FROM releases WHERE release_id=?", (r2,))
+        recover_release_state(self.ws)
+        with sqlite3.connect(self.ws / "state.sqlite") as db:
+            rows = dict(db.execute("SELECT release_id, document FROM releases"))
+        self.assertEqual(json.loads(rows[r1]), current)
+        self.assertEqual(json.loads(rows[r2])["lifecycle"], "candidate")
+
+    def test_passed_qa_validates_all_page_numbers_and_files(self):
+        rid = "REL-20261127-0001"
+        self._stage(rid)
+        art = self.ws / "releases" / rid / "risk.docx"
+        img = self.ws / "page.png"
+        Image.new("RGB", (5, 5)).save(img)
+        outside = self.ws.parent / "outside.png"
+        Image.new("RGB", (5, 5)).save(outside)
+        (self.ws / "linked.png").symlink_to(outside)
+        page = {"page_number": 1, "rendered_image_path": "page.png", "status": "pass", "notes": ""}
+        for pages in ([page, page], [{**page, "page_number": 2}],
+                      [{**page, "rendered_image_path": "missing.png"}],
+                      [{**page, "rendered_image_path": "linked.png"}],
+                      [{**page, "rendered_image_path": art.relative_to(self.ws).as_posix()}]):
+            with self.subTest(pages=pages), self.assertRaises(ReleaseContractError):
+                record_layout_qa(self.ws, release_id=rid, qa_id="QA-000001", artifact_path=art,
+                                 renderer_engine="demo", renderer_version=None, os_platform="test",
+                                 fonts_note=None, pages=pages, verdict="passed")
+        self.assertFalse(art.with_name("qa.json").exists())
+
+    def test_promotion_checks_each_live_gap_in_release_scope(self):
+        rid = "REL-20261127-0001"
+        self._stage(rid)
+        self._pass_qa(rid)
+        op = make_operation(gaps=["First gap", "Second gap"], verification_level="unverified",
+                            task_status="pending", evidence_ids=[])
+        upsert_operation(self.ws, op)
+        path = self.ws / "releases" / rid / "release.json"
+        doc = json.loads(path.read_text())
+        doc["allow_with_gaps"] = True
+        doc["coverage_summary"]["unresolved_gaps"] = 2
+        doc["explicit_gaps"] = [{"operation_id": op["operation_id"], "gap": "First gap"}]
+        for extra in ([], [{"operation_id": op["operation_id"], "gap": "Unrelated gap"}]):
+            path.write_text(json.dumps({**doc, "explicit_gaps": doc["explicit_gaps"] + extra}))
+            with self.assertRaises(ReleaseContractError):
+                promote_release(self.ws, release_id=rid)
+        doc["explicit_gaps"].append({"operation_id": op["operation_id"], "gap": "Second gap"})
+        path.write_text(json.dumps(doc))
+        self.assertEqual(promote_release(self.ws, release_id=rid)["lifecycle"], "current")
+
+    def test_export_requires_valid_manifest_and_all_sources_inside_release(self):
+        rid = "REL-20261127-0001"
+        manifest = self._stage(rid)
+        root = self.ws / "releases" / rid
+        rel_file = root / "release.json"
+        target = self.ws.parent / "export"
+        for change in ({"scope_id": "invalid"}, {"release_id": "REL-20261127-0002"},
+                       {"artifacts": [{**manifest["artifacts"][0], "path": "manuals/risk.docx"}]}):
+            rel_file.write_text(json.dumps({**manifest, **change}))
+            with self.assertRaises(ReleaseError):
+                export_public_bundle(self.ws, release_id=rid, export_dir=target)
+            self.assertFalse(target.exists())
+        rel_file.write_text(json.dumps(manifest))
+        (root / "qa.json").symlink_to(self.md_file)
+        with self.assertRaises(ReleaseError):
+            export_public_bundle(self.ws, release_id=rid, export_dir=target)
+        self.assertFalse(target.exists())
 
     def test_immutable_release_dir_and_pending_render_gate(self) -> None:
         rel = self._stage("REL-20261127-0001")

@@ -22,7 +22,7 @@ def resolve_default_skills_dir() -> Path:
     candidates = (
         REPO_ROOT / "vendor" / "skills",
         Path(sys.prefix) / "share" / "manual-ops" / "vendor" / "skills",
-        Path(site.USER_BASE) / "share" / "manual-ops" / "vendor" / "skills",
+        Path(site.getuserbase()) / "share" / "manual-ops" / "vendor" / "skills",
     )
     for candidate in candidates:
         if (candidate / "app-docs" / "SKILL.md").is_file():
@@ -55,7 +55,8 @@ def collect_capabilities(
         "core_ready": all(core.values()),
         "optional_modules": optional,
         "executables": executables,
-        "layout_qa_renderer_ready": executables["libreoffice"] or executables["soffice"],
+        "layout_qa_renderer_ready": (executables["libreoffice"] or executables["soffice"])
+        and (executables["pdftoppm"] or optional["pymupdf"]),
         "vendored_skills": {
             "app-docs": {
                 "present": app_docs_skill.is_file(),

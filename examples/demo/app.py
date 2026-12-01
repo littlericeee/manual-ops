@@ -163,7 +163,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         </div>
         <button class="primary" data-testid="btn-query" onclick="loadLimits()">Query</button>
         <button data-testid="btn-reset" onclick="resetFilters()">Reset</button>
-        <button class="primary" style="margin-left:auto" data-testid="btn-new-limit" onclick="openCreateModal()">+ New Limit</button>
+        <button class="primary" style="margin-left:auto" aria-haspopup="dialog" data-testid="btn-new-limit" onclick="openCreateModal()">+ New Limit</button>
       </div>
     </div>
 
@@ -290,22 +290,31 @@ async function loadLimits() {
   const data = await apiFetch("/api/limits?" + q.toString());
   cachedLimits = data.items;
   const tbody = document.getElementById("limits-tbody");
-  tbody.innerHTML = cachedLimits.map(row => `
-    <tr data-limit-id="${row.id}">
-      <td>${row.id}</td>
-      <td>${row.counterparty}</td>
-      <td>${row.risk_tier}</td>
-      <td>${row.status}</td>
-      <td>${row.credit_limit_usd.toLocaleString()}</td>
-      <td>${row.utilized_usd.toLocaleString()}</td>
-      <td>${row.expiry_date}</td>
-      <td>
-        <button data-testid="btn-detail-${row.id}" onclick="openDetail('${row.id}')">View Detail</button>
-        <button data-testid="btn-edit-${row.id}" onclick="openEdit('${row.id}')">Edit</button>
-        <button class="danger" data-testid="btn-delete-${row.id}" onclick="deleteLimit('${row.id}')">Delete</button>
-      </td>
-    </tr>
-  `).join("");
+  tbody.replaceChildren(...cachedLimits.map(row => {
+    const tr = dataRow([row.id, row.counterparty, row.risk_tier, row.status,
+      row.credit_limit_usd.toLocaleString(), row.utilized_usd.toLocaleString(), row.expiry_date]);
+    tr.dataset.limitId = row.id;
+    const actions = tr.insertCell();
+    actionButton(actions, "View Detail", "btn-detail-" + row.id, () => openDetail(row.id));
+    actionButton(actions, "Edit", "btn-edit-" + row.id, () => openEdit(row.id));
+    actionButton(actions, "Delete", "btn-delete-" + row.id, () => deleteLimit(row.id), "danger");
+    return tr;
+  }));
+}
+
+function dataRow(values) {
+  const tr = document.createElement("tr");
+  for (const value of values) tr.insertCell().textContent = value;
+  return tr;
+}
+
+function actionButton(cell, label, testId, handler, className = "") {
+  const button = document.createElement("button");
+  button.textContent = label;
+  button.className = className;
+  button.dataset.testid = testId;
+  button.addEventListener("click", handler);
+  cell.append(button);
 }
 
 function resetFilters() {
@@ -319,15 +328,19 @@ function openDetail(id) {
   const row = cachedLimits.find(x => x.id === id);
   if (!row) return;
   const utilPct = row.credit_limit_usd > 0 ? ((row.utilized_usd / row.credit_limit_usd) * 100).toFixed(1) : "0.0";
-  document.getElementById("detail-body").innerHTML = `
-    <p><strong>ID:</strong> ${row.id}</p>
-    <p><strong>Counterparty:</strong> ${row.counterparty}</p>
-    <p><strong>Risk Tier:</strong> ${row.risk_tier}</p>
-    <p><strong>Status:</strong> ${row.status}</p>
-    <p><strong>Utilization:</strong> ${utilPct}% (${row.utilized_usd.toLocaleString()} / ${row.credit_limit_usd.toLocaleString()} USD)</p>
-    <p><strong>Expiry Date:</strong> ${row.expiry_date}</p>
-    <p><strong>Notes:</strong> ${row.notes}</p>
-  `;
+  const fields = [
+    ["ID", row.id], ["Counterparty", row.counterparty], ["Risk Tier", row.risk_tier],
+    ["Status", row.status], ["Utilization", utilPct + "% (" + row.utilized_usd.toLocaleString()
+      + " / " + row.credit_limit_usd.toLocaleString() + " USD)"],
+    ["Expiry Date", row.expiry_date], ["Notes", row.notes],
+  ];
+  document.getElementById("detail-body").replaceChildren(...fields.map(([label, value]) => {
+    const p = document.createElement("p");
+    const strong = document.createElement("strong");
+    strong.textContent = label + ": ";
+    p.append(strong, document.createTextNode(value));
+    return p;
+  }));
   document.getElementById("backdrop-detail").classList.remove("hidden");
 }
 
@@ -396,20 +409,19 @@ async function deleteLimit(id) {
 
 async function loadAlerts() {
   const data = await apiFetch("/api/alerts");
-  document.getElementById("alerts-tbody").innerHTML = data.items.map(a => `
-    <tr><td>${a.alert_id}</td><td>${a.counterparty}</td><td>${a.severity}</td><td>${a.metric}</td><td>${a.state}</td></tr>
-  `).join("");
+  document.getElementById("alerts-tbody").replaceChildren(...data.items.map(a =>
+    dataRow([a.alert_id, a.counterparty, a.severity, a.metric, a.state])));
 }
 
 async function loadApprovals() {
   const data = await apiFetch("/api/approvals");
-  document.getElementById("approvals-tbody").innerHTML = data.items.map(a => `
-    <tr>
-      <td>${a.approval_id}</td><td>${a.counterparty}</td><td>${a.requested_limit_usd.toLocaleString()}</td>
-      <td>${a.requested_by}</td><td>${a.status}</td>
-      <td><button class="primary" data-testid="btn-approve-${a.approval_id}" onclick="approveItem('${a.approval_id}')">Approve</button></td>
-    </tr>
-  `).join("");
+  document.getElementById("approvals-tbody").replaceChildren(...data.items.map(a => {
+    const tr = dataRow([a.approval_id, a.counterparty, a.requested_limit_usd.toLocaleString(),
+      a.requested_by, a.status]);
+    actionButton(tr.insertCell(), "Approve", "btn-approve-" + a.approval_id,
+      () => approveItem(a.approval_id), "primary");
+    return tr;
+  }));
 }
 
 async function approveItem(id) {

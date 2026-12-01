@@ -10,6 +10,8 @@ import tempfile
 import unittest
 
 from docx import Document
+from PIL import Image
+from ops.state import register_evidence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -18,9 +20,9 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from ops import EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_OK  # noqa: E402
 try:
-    from tests.test_contracts import make_scope
+    from tests.test_contracts import make_evidence, make_scope
 except ImportError:
-    from test_contracts import make_scope
+    from test_contracts import make_evidence, make_scope
 
 
 CLI_PATH = REPO_ROOT / "scripts" / "manual_ops.py"
@@ -68,7 +70,13 @@ class Step45CliTests(unittest.TestCase):
             encoding="utf-8",
         )
         docx_file = self.ws / "manuals" / "risk.docx"
-        build_json = self.ws / "manuals" / "risk-build.json"
+        build_json = self.ws / "nested" / "build" / "risk.json"
+        missing = self._run_cli("doc", "build", "--workspace", str(self.ws), "--section-title", "Risk",
+                                "--md", str(markdown_file), "--output-docx", str(docx_file))
+        self.assertNotEqual(missing.returncode, EXIT_OK)
+        self.assertIn("unregistered evidence_id", missing.stderr)
+        self.assertFalse(docx_file.exists())
+        register_evidence(self.ws, make_evidence())
         built = self._run_ok(
             "doc", "build",
             "--workspace", str(self.ws),
@@ -123,6 +131,9 @@ class Step45CliTests(unittest.TestCase):
             "status": "pass",
             "notes": "Synthetic layout QA passed.",
         }]
+        image_path = self.ws / passed_pages[0]["rendered_image_path"]
+        image_path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (10, 10)).save(image_path)
         passed = self._run_ok(
             "qa", "record",
             "--workspace", str(self.ws),
@@ -159,6 +170,24 @@ class Step45CliTests(unittest.TestCase):
             {"risk.docx", "release.json", "qa.json"},
         )
         self.assertFalse((export_dir / "state.sqlite").exists())
+
+    def test_doc_build_checks_sqlite_image_hash_by_default(self):
+        self._run_ok("init", str(self.ws))
+        image = self.ws / "image.png"
+        Image.new("RGB", (100, 100), "blue").save(image)
+        from ops.images import sha256_file
+        evidence = make_evidence(raw_image={"path": "image.png", "sha256": sha256_file(image),
+                                            "width": 100, "height": 100}, derived_images=[])
+        register_evidence(self.ws, evidence)
+        markdown = self.ws / "section.md"
+        markdown.write_text("![Diagram](image.png)", encoding="utf-8")
+        command = ["doc", "build", "--workspace", str(self.ws), "--section-title", "Demo",
+                   "--md", str(markdown), "--output-docx", str(self.ws / "manual.docx")]
+        self._run_ok(*command)
+        Image.new("RGB", (100, 100), "red").save(image)
+        rejected = self._run_cli(*command)
+        self.assertIn("SHA256 mismatch", rejected.stderr)
+        self.assertNotEqual(rejected.returncode, EXIT_OK)
 
     def test_template_modes_cli_and_doc_build(self) -> None:
         self.ws.mkdir()

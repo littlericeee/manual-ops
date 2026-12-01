@@ -254,13 +254,34 @@ def get_active_scope(workspace_dir: Path, scope_id: str | None = None) -> dict[s
         return _active_scope(db, scope_id)
 
 
-def register_evidence(workspace_dir: Path, evidence_doc: dict[str, Any]) -> dict[str, Any]:
+def list_evidences(workspace_dir: Path) -> list[dict[str, Any]]:
+    with _transaction(workspace_dir) as db:
+        return _documents(db, "evidences")
+
+
+def register_evidence(workspace_dir: Path, evidence_doc: dict[str, Any], *,
+                      existing_only: bool = False) -> dict[str, Any]:
     _validate("evidence", evidence_doc)
     with _transaction(workspace_dir, write=True) as db:
-        db.execute("INSERT INTO evidences(evidence_id, document) VALUES (?, ?)",
-                   (evidence_doc["evidence_id"], _json(evidence_doc)))
-        _reserve_ids(db, evidence_doc)
-        _audit(db, "evidence_registered", evidence_doc["evidence_id"], evidence_doc)
+        eid = evidence_doc["evidence_id"]
+        row = db.execute("SELECT document FROM evidences WHERE evidence_id=?", (eid,)).fetchone()
+        if row is None:
+            if existing_only:
+                return json.loads(_json(evidence_doc))
+            db.execute("INSERT INTO evidences(evidence_id, document) VALUES (?, ?)", (eid, _json(evidence_doc)))
+            _reserve_ids(db, evidence_doc)
+            event = "evidence_registered"
+        else:
+            original = json.loads(row["document"])
+            prior = original["derived_images"]
+            updated = evidence_doc["derived_images"]
+            if (original != {**evidence_doc, "derived_images": prior}
+                    or len(updated) <= len(prior) or updated[:len(prior)] != prior
+                    or len({img["path"] for img in updated}) != len(updated)):
+                raise StateError(f"Evidence {eid} only accepts appended, distinct derived images.")
+            db.execute("UPDATE evidences SET document=? WHERE evidence_id=?", (_json(evidence_doc), eid))
+            event = "evidence_images_appended"
+        _audit(db, event, eid, evidence_doc)
     export_readable_views(workspace_dir)
     return json.loads(_json(evidence_doc))
 

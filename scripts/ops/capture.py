@@ -2,34 +2,37 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timezone
 import importlib.util
 import math
-import os
+from collections.abc import Iterator
 from pathlib import Path
 import re
 import tempfile
-from typing import Any, Callable
+from typing import Any, Callable, TypeGuard
 from urllib.parse import urlsplit
 
 from ops import CONTRACT_VERSION, EXIT_CAPABILITY, EXIT_INTEGRITY, EXIT_POLICY
 from ops.contracts import WRITE_ACTIONS, validate_document
-from ops.images import ImageIntegrityError, ensure_workspace_relative, verify_png_image
+from ops.images import ImageIntegrityError, ensure_workspace_relative, publish_new_image, verify_png_image
 from ops.policy import PolicyDecision, evaluate_action
 
 LIVE_EVIDENCE_TYPES = frozenset({"visible_ui", "observed_action"})
-MUTATING_HTTP_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-_WRITE_INTENT_RE = re.compile(
-    r"(?:^|[\s_\-/])(submit|save|create|delete|remove|approve|reject|confirm|export|import)(?:$|[\s_\-/])"
-    r"|提交|保存|新增|创建|删除|审批|驳回|确认|导出|导入",
-    re.IGNORECASE,
-)
-_SAFE_CONTROL_RE = re.compile(
-    r"(?:^|[\s_\-/])(cancel|close|query|search|filter|reset|tab|detail|view|inspect)(?:$|[\s_\-/])"
-    r"|取消|关闭|查询|筛选|重置|详情|查看",
-    re.IGNORECASE,
-)
+_WRITE_LABELS = {
+    "create": r"\b(create|add)\b|创建|新增",
+    "update": r"\b(update|edit|modify)\b|编辑|修改|更新",
+    "delete": r"\b(delete|remove)\b|删除|移除",
+    "approval": r"\b(approve|reject|approval)\b|审批|批准|驳回",
+    "import_export": r"\b(import|export)\b|导入|导出",
+}
+_SUBMIT_LABEL = re.compile(r"\b(submit|save|confirm)\b|提交|保存|确认", re.I)
+_WRITE_METHODS = {
+    "create": {"POST"}, "update": {"PUT", "PATCH"}, "delete": {"DELETE"},
+    "approval": {"POST"}, "import_export": {"POST"},
+}
 
 
 class CaptureError(Exception):
@@ -102,54 +105,87 @@ def _enforce_operation_alignment(
 
 def _is_read_only_guarded(scope: dict[str, Any] | None, action_category: str, requires_write: bool) -> bool:
     if scope is None:
-        return False
+        return True
     return scope.get("access_mode") == "read_only" or (
         not requires_write and action_category not in WRITE_ACTIONS
     )
 
 
-def _guard_click_element(locator: Any, selector: str) -> None:
-    if not hasattr(locator, "evaluate"):
-        return
+def _policy_block(reason: str) -> CapturePolicyError:
+    return CapturePolicyError(PolicyDecision(False, EXIT_POLICY, reason, reason, {
+        "type": "authorization", "reason": reason, "attempts": [],
+        "resume_when": "Confirm the action and authorize it in scope.",
+    }))
+
+
+def _guard_click_element(locator: Any, selector: str, scope: dict[str, Any] | None,
+                         category: str, read_only: bool) -> bool:
+    """Return whether this control may issue writes for the registered category."""
     try:
         meta = locator.evaluate(
-            """(el) => ({
-                tag: (el.tagName || '').toLowerCase(),
-                type: (el.getAttribute && (el.getAttribute('type') || '') || '').toLowerCase(),
-                text: (el.innerText || el.textContent || '').trim(),
-                aria: (el.getAttribute && (el.getAttribute('aria-label') || '') || '').trim(),
-                testid: (el.getAttribute && (el.getAttribute('data-testid') || '') || '').trim(),
-                action: (el.getAttribute && (el.getAttribute('data-action') || '') || '').trim(),
-                name: (el.getAttribute && (el.getAttribute('name') || '') || '').trim(),
-                id: (el.id || '').trim()
-            })"""
+            """(target) => {
+                const el = target.closest('button, input, a, [role="button"], [data-action]') || target;
+                return {
+                    opensDialog: el.getAttribute('aria-haspopup') === 'dialog',
+                    type: (el.getAttribute('type') || (el.form && el.type) || '').toLowerCase(),
+                    text: (el.innerText || el.textContent || (/^(submit|button)$/i.test(el.type) && el.value) || '').trim(),
+                    aria: el.getAttribute('aria-label') || '',
+                    testid: el.getAttribute('data-testid') || '',
+                    action: el.getAttribute('data-action') || '',
+                    name: el.getAttribute('name') || '',
+                    id: el.id || ''
+                };
+            }"""
         )
-    except Exception:
-        return
+    except Exception as exc:
+        raise _policy_block(f"Cannot verify click target {selector!r}.") from exc
     if not isinstance(meta, dict):
-        return
-    is_submit = meta.get("type") == "submit"
-    combined = " ".join(
-        str(meta.get(k, "")) for k in ("text", "aria", "testid", "action", "name", "id")
-    ).strip()
-    looks_write = bool(_WRITE_INTENT_RE.search(combined)) and not bool(_SAFE_CONTROL_RE.search(combined))
-    if is_submit or looks_write:
-        decision = PolicyDecision(
-            allowed=False,
-            exit_code=EXIT_POLICY,
-            reason=(
-                f"Read-only guard blocked clicking write-intent control {selector!r} "
-                f"(type={meta.get('type')!r}, text={meta.get('text')!r})."
-            ),
-            blocker_suggestion={
-                "type": "authorization",
-                "reason": f"Read-only guard blocked clicking write-intent control {selector!r}.",
-                "attempts": [],
-                "resume_when": "Explicit controlled_write authorization is granted in active scope.",
-            },
-            gap_suggestion=f"Read-only guard blocked clicking write-intent control {selector!r}.",
-        )
-        raise CapturePolicyError(decision)
+        raise _policy_block(f"Cannot verify click target {selector!r}.")
+    label = " ".join(str(meta.get(k, "")) for k in ("text", "aria", "testid", "action", "name", "id"))
+    label = label.replace("_", " ")
+    if str(meta.get("text", "")).strip().casefold() in {"close", "cancel", "关闭", "取消"} and not meta.get("action"):
+        label = re.sub(r"\b(close|cancel)-(create|edit)\b", r"\1", label, flags=re.I)
+    intents = {kind for kind, pattern in _WRITE_LABELS.items() if re.search(pattern, label, re.I)}
+    submit = meta.get("type") == "submit" or _SUBMIT_LABEL.search(label)
+    if re.search(r"\bnew\b", label, re.I):
+        if meta.get("opensDialog") and not intents and not submit:
+            return False
+        intents.add("create")
+    if not intents and not submit:
+        if not read_only and not re.search(
+            r"\b(tab|query|search|filter|reset|detail|view|inspect|open|next|back|close|cancel)\b"
+            r"|查询|筛选|重置|详情|查看|打开|返回|关闭|取消", label, re.I
+        ):
+            raise _policy_block(f"Cannot identify the intent of control {selector!r}.")
+        return False
+    if (scope is None or read_only or intents != {category}
+            or category in scope["forbidden_actions"] or category not in scope["allowed_actions"]):
+        raise _policy_block(f"Scope or operation does not authorize write-intent control {selector!r}.")
+    return True
+
+
+@contextmanager
+def _request_guard(context: Any, allowed_methods: set[str], *, owned_context: bool = False) -> Iterator[Callable[[], None]]:
+    blocked: list[str] = []
+
+    def route_guard(route: Any) -> None:
+        method = str(route.request.method).upper()
+        if method in {"GET", "HEAD", "OPTIONS"} or method in allowed_methods:
+            route.continue_()
+        else:
+            blocked.append(method)
+            route.abort()
+
+    def check() -> None:
+        if blocked:
+            raise _policy_block(f"Capture guard blocked unauthorized HTTP method {blocked[0]}.")
+
+    context.route("**/*", route_guard)
+    try:
+        yield check
+    finally:
+        if not owned_context:
+            context.unroute("**/*", route_guard)
 
 
 def _output_path(workspace_dir: Path, path: Path) -> tuple[Path, str]:
@@ -162,7 +198,7 @@ def _output_path(workspace_dir: Path, path: Path) -> tuple[Path, str]:
         raise CaptureError("Raw capture path must stay inside the workspace.") from exc
 
 
-def _finite_number(value: Any) -> bool:
+def _finite_number(value: Any) -> TypeGuard[float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
@@ -174,13 +210,20 @@ def _validate_viewport(viewport: dict[str, Any]) -> None:
         raise CaptureError("Viewport device_scale_factor must be positive and finite.")
 
 
-def _read_box(locator: Any, bounds: dict[str, Any] | None) -> dict[str, float]:
+def _read_box(page: Any, locator: Any, bounds: dict[str, Any] | None) -> dict[str, float]:
     box = locator.bounding_box()
     if not isinstance(box, dict):
         raise CaptureError("Visible selector has no bounding box.")
-    values = {key: box.get(key) for key in ("x", "y", "width", "height")}
-    if not all(_finite_number(value) for value in values.values()):
-        raise CaptureError("Bounding box coordinates must be finite numbers.")
+    values: dict[str, float] = {}
+    for key in ("x", "y", "width", "height"):
+        value = box.get(key)
+        if not _finite_number(value):
+            raise CaptureError("Bounding box coordinates must be finite numbers.")
+        values[key] = value
+    if bounds is None and hasattr(page, "evaluate"):
+        dx, dy = page.evaluate("() => [window.scrollX, window.scrollY]")
+        values["x"] += dx
+        values["y"] += dy
     x, y, width, height = (values[key] for key in ("x", "y", "width", "height"))
     if x < 0 or y < 0 or width <= 0 or height <= 0:
         raise CaptureError("Bounding box has invalid dimensions or position.")
@@ -201,6 +244,38 @@ def _validate_evidence(doc: dict[str, Any]) -> None:
     errors = validate_document("evidence", doc)
     if errors:
         raise CaptureError("Evidence failed validation: " + "; ".join(error.code for error in errors))
+
+
+def _prepare_capture(workspace_dir: Path, output_raw_path: Path, selectors: list[dict[str, str]],
+                     viewport: dict[str, Any], evidence_id: str, capture_id: str, session_id: str,
+                     page_id: str, operation_id: str, evidence_type: str, supports_claim: str
+                     ) -> tuple[Path, dict[str, Any]]:
+    output, relative_output = _output_path(workspace_dir, output_raw_path)
+    _validate_viewport(viewport)
+    if not isinstance(selectors, list):
+        raise CaptureError("Selectors must be a list.")
+    for item in selectors:
+        if not isinstance(item, dict) or any(not isinstance(item.get(key), str) or not item[key].strip() for key in ("selector", "label")):
+            raise CaptureError("Selectors require nonempty selector and label strings.")
+
+    doc: dict[str, Any] = {
+        "contract_version": CONTRACT_VERSION,
+        "evidence_id": evidence_id, "capture_id": capture_id, "session_id": session_id,
+        "page_id": page_id, "operation_id": operation_id,
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "evidence_type": evidence_type, "supports_claim": supports_claim, "scale_mode": "css",
+        "viewport": deepcopy(viewport),
+        "raw_image": {"path": relative_output, "sha256": "0" * 64,
+                      "width": viewport["width"], "height": viewport["height"]},
+        "derived_images": [], "dom_boxes": [], "status": "active", "superseded_by": None,
+    }
+    # Reject invalid identifiers and metadata before navigating or writing a file.
+    _validate_evidence(doc)
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise CaptureError("Cannot prepare the raw capture directory.") from exc
+    return output, doc
 
 
 def capture_from_page(
@@ -224,12 +299,13 @@ def capture_from_page(
     action_category: str = "query",
     requires_write: bool = False,
     action_executed: bool = False,
+    check_requests: Callable[[], None] | None = None,
     full_page: bool = False,
 ) -> dict[str, Any]:
     """Capture and measure through the same supplied synchronous Page.
 
     Rejected captures are removed and never returned as active evidence.
-    Callers must serialize writers to each raw destination path.
+    The destination is published only after all integrity checks pass.
     """
     _enforce_policy(scope, action_category, requires_write)
     if evidence_type not in LIVE_EVIDENCE_TYPES:
@@ -240,76 +316,58 @@ def capture_from_page(
         raise CaptureError(
             "evidence_type='observed_action' requires an executed UI action in the same session."
         )
-    output, relative_output = _output_path(workspace_dir, output_raw_path)
-    viewport = deepcopy(viewport)
-    _validate_viewport(viewport)
+    output, doc = _prepare_capture(workspace_dir, output_raw_path, selectors, viewport, evidence_id,
+                                   capture_id, session_id, page_id, operation_id, evidence_type, supports_claim)
     if type(stability_wait_ms) is not int or stability_wait_ms < 0:
         raise CaptureError("Stability wait must be a nonnegative integer.")
     if not _finite_number(stability_tolerance_px) or stability_tolerance_px < 0:
         raise CaptureError("Stability tolerance must be nonnegative and finite.")
-    for item in selectors:
-        if any(not isinstance(item.get(key), str) or not item[key] for key in ("selector", "label")):
-            raise CaptureError("Selectors require nonempty selector and label strings.")
-
-    doc: dict[str, Any] = {
-        "contract_version": CONTRACT_VERSION,
-        "evidence_id": evidence_id, "capture_id": capture_id, "session_id": session_id,
-        "page_id": page_id, "operation_id": operation_id,
-        "captured_at": datetime.now(timezone.utc).isoformat(),
-        "evidence_type": evidence_type, "supports_claim": supports_claim, "scale_mode": "css",
-        "viewport": viewport,
-        "raw_image": {"path": relative_output, "sha256": "0" * 64,
-                      "width": viewport["width"], "height": viewport["height"]},
-        "derived_images": [], "dom_boxes": [], "status": "active", "superseded_by": None,
-    }
-    # Reject invalid identifiers and metadata before navigating or writing a file.
-    _validate_evidence(doc)
     temporary_path = None
-    published = False
-    succeeded = False
     try:
-        if url is not None:
-            page.goto(url, wait_until="networkidle")
-        observed = []
-        for item in selectors:
-            locator = page.locator(item["selector"]).first
-            if not locator.is_visible():
-                raise CaptureError("Selector is not visible in the capture session.")
-            observed.append((item, locator, _read_box(locator, None if full_page else viewport)))
-        page.wait_for_timeout(stability_wait_ms)
-        stable = []
-        for item, locator, box1 in observed:
-            box2 = _read_box(locator, None if full_page else viewport)
-            _check_stability(box1, box2, stability_tolerance_px)
-            stable.append((locator, box2))
-            doc["dom_boxes"].append({"selector": item["selector"], "label": item["label"],
-                                     "bbox": box2, "stability_verified": True})
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=output.parent, suffix=".png", delete=False) as temporary:
-            temporary_path = Path(temporary.name)
-        page.screenshot(path=str(temporary_path), full_page=full_page, scale="css")
-        # Check again after screenshotting, before publishing the immutable raw file.
-        _output_path(workspace_dir, output)
-        os.replace(temporary_path, output)
-        published = True
-        for locator, box2 in stable:
-            box3 = _read_box(locator, None if full_page else viewport)
-            _check_stability(box2, box3, stability_tolerance_px)
-        width, height, digest = verify_png_image(output)
-        if full_page:
-            if width < viewport["width"] or height < viewport["height"]:
-                raise CaptureError("Full-page screenshot dimensions are smaller than the CSS viewport.")
-            for item in doc["dom_boxes"]:
-                bbox = item["bbox"]
-                if bbox["x"] + bbox["width"] > width or bbox["y"] + bbox["height"] > height:
-                    raise CaptureError("Bounding box exceeds the full-page screenshot dimensions.")
-        elif (width, height) != (viewport["width"], viewport["height"]):
-            raise CaptureError("Screenshot dimensions differ from the CSS viewport.")
-        doc["captured_at"] = datetime.now(timezone.utc).isoformat()
-        doc["raw_image"].update(sha256=digest, width=width, height=height)
-        _validate_evidence(doc)
-        succeeded = True
-        return doc
+        needs_route = check_requests is None and (url is not None or hasattr(page, "context"))
+        guard = _request_guard(page.context, set()) if needs_route else nullcontext(check_requests)
+        with guard as check_requests:
+            if url is not None:
+                page.goto(url, wait_until="networkidle")
+                if check_requests is not None:
+                    check_requests()
+            observed = []
+            for item in selectors:
+                locator = page.locator(item["selector"]).first
+                if not locator.is_visible():
+                    raise CaptureError("Selector is not visible in the capture session.")
+                observed.append((item, locator, _read_box(page, locator, None if full_page else viewport)))
+            page.wait_for_timeout(stability_wait_ms)
+            stable = []
+            for item, locator, box1 in observed:
+                box2 = _read_box(page, locator, None if full_page else viewport)
+                _check_stability(box1, box2, stability_tolerance_px)
+                stable.append((locator, box2))
+                doc["dom_boxes"].append({"selector": item["selector"], "label": item["label"],
+                                         "bbox": box2, "stability_verified": True})
+            with tempfile.NamedTemporaryFile(dir=output.parent, suffix=".png", delete=False) as temporary:
+                temporary_path = Path(temporary.name)
+            page.screenshot(path=str(temporary_path), full_page=full_page, scale="css")
+            for locator, box2 in stable:
+                box3 = _read_box(page, locator, None if full_page else viewport)
+                _check_stability(box2, box3, stability_tolerance_px)
+            width, height, digest = verify_png_image(temporary_path)
+            if full_page:
+                if width < viewport["width"] or height < viewport["height"]:
+                    raise CaptureError("Full-page screenshot dimensions are smaller than the CSS viewport.")
+                for item in doc["dom_boxes"]:
+                    bbox = item["bbox"]
+                    if bbox["x"] + bbox["width"] > width or bbox["y"] + bbox["height"] > height:
+                        raise CaptureError("Bounding box exceeds the full-page screenshot dimensions.")
+            elif (width, height) != (viewport["width"], viewport["height"]):
+                raise CaptureError("Screenshot dimensions differ from the CSS viewport.")
+            doc["captured_at"] = datetime.now(timezone.utc).isoformat()
+            doc["raw_image"].update(sha256=digest, width=width, height=height)
+            _validate_evidence(doc)
+            if check_requests is not None:
+                check_requests()
+            publish_new_image(workspace_dir, temporary_path, output)
+            return doc
     except CaptureError:
         raise
     except Exception as exc:
@@ -317,8 +375,6 @@ def capture_from_page(
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
-        if published and not succeeded:
-            output.unlink(missing_ok=True)
 
 
 def capture_live_url(
@@ -355,21 +411,11 @@ def capture_live_url(
     No cookie database or browser storage file is read by this module.
     """
     if scope is None and click_selectors:
-        reason = "Automatic clicks require a valid scope; capture without scope is screenshot-only."
-        raise CapturePolicyError(
-            PolicyDecision(
-                False,
-                EXIT_POLICY,
-                reason,
-                reason,
-                {
-                    "type": "authorization",
-                    "reason": reason,
-                    "attempts": [],
-                    "resume_when": "Provide a valid scope authorizing the requested click actions.",
-                },
-            )
-        )
+        raise _policy_block("Automatic clicks require a valid scope; capture without scope is screenshot-only.")
+    if operation is not None and (
+        operation.get("operation_id", operation_id) != operation_id or operation.get("page_id", page_id) != page_id
+    ):
+        raise CaptureError("Evidence operation and page must match the registered operation.")
     action_category, requires_write = _enforce_operation_alignment(
         scope, operation, action_category, requires_write
     )
@@ -382,6 +428,16 @@ def capture_live_url(
         raise CaptureError(
             "evidence_type='observed_action' requires at least one click_selector executed in the same session."
         )
+    viewport = {"width": viewport_width, "height": viewport_height, "device_scale_factor": device_scale_factor}
+    _prepare_capture(workspace_dir, output_raw_path, selectors, viewport, evidence_id, capture_id,
+                     session_id, page_id, operation_id, evidence_type, supports_claim)
+    if click_selectors is not None and not isinstance(click_selectors, list):
+        raise CaptureError("click_selectors must be a list.")
+    navigation_selectors = list(click_selectors or [])
+    if scroll_to_selector is not None:
+        navigation_selectors.append(scroll_to_selector)
+    if any(not isinstance(sel, str) or not sel.strip() for sel in navigation_selectors):
+        raise CaptureError("Click and scroll selectors must be nonempty strings.")
     if not has_playwright():
         raise MissingCapabilityError("Playwright is required for live capture.")
     try:
@@ -389,38 +445,19 @@ def capture_live_url(
     except ImportError as exc:
         raise MissingCapabilityError("Playwright sync API is unavailable.") from exc
 
-    _output_path(workspace_dir, output_raw_path)
-    viewport = {"width": viewport_width, "height": viewport_height, "device_scale_factor": device_scale_factor}
-    _validate_viewport(viewport)
     launch_options: dict[str, Any] = {"headless": headless}
     if channel:
         launch_options["channel"] = channel
     if urlsplit(url).hostname in ("127.0.0.1", "localhost"):
         launch_options["args"] = ["--no-proxy-server"]
-    context_options = {
+    context_options: dict[str, Any] = {
         "viewport": {"width": viewport_width, "height": viewport_height},
         "device_scale_factor": device_scale_factor,
         "service_workers": "block",
     }
     read_only_guard = _is_read_only_guarded(scope, action_category, requires_write)
-    blocked_requests: list[str] = []
-
-    def _check_blocked_requests() -> None:
-        if blocked_requests:
-            decision = PolicyDecision(
-                allowed=False,
-                exit_code=EXIT_POLICY,
-                reason=f"Read-only guard aborted mutating HTTP request(s): {', '.join(blocked_requests)}",
-                blocker_suggestion={
-                    "type": "authorization",
-                    "reason": f"Mutating HTTP request blocked under read-only guard: {blocked_requests[0]}",
-                    "attempts": [],
-                    "resume_when": "Explicit controlled_write authorization is granted in active scope.",
-                },
-                gap_suggestion=f"Read-only guard aborted mutating request: {blocked_requests[0]}",
-            )
-            raise CapturePolicyError(decision)
-
+    allowed_methods: set[str] = set()
+    click_attempted = False
     try:
         with sync_playwright() as driver:
             browser = None
@@ -432,40 +469,36 @@ def capture_live_url(
                 else:
                     browser = driver.chromium.launch(**launch_options)
                     context = browser.new_context(**context_options)
-                if read_only_guard and hasattr(context, "route"):
-                    def _route_guard(route: Any) -> None:
-                        method = str(route.request.method).upper()
-                        if method in MUTATING_HTTP_METHODS:
-                            blocked_requests.append(f"{method} {route.request.url}")
-                            route.abort()
-                        else:
-                            route.continue_()
-
-                    context.route("**/*", _route_guard)
-                page = context.new_page()
-                page.goto(url, wait_until="networkidle")
-                _check_blocked_requests()
-                executed_actions = False
-                for selector in click_selectors or []:
-                    locator = page.locator(selector).first
-                    if read_only_guard:
-                        _guard_click_element(locator, selector)
-                    locator.click()
-                    page.wait_for_timeout(120)
-                    _check_blocked_requests()
-                    executed_actions = True
-                if scroll_to_selector:
-                    page.locator(scroll_to_selector).first.scroll_into_view_if_needed()
-                    page.wait_for_timeout(120)
-                return capture_from_page(
-                    page, workspace_dir, url=None, output_raw_path=output_raw_path, selectors=selectors,
-                    evidence_id=evidence_id, capture_id=capture_id, session_id=session_id,
-                    page_id=page_id, operation_id=operation_id, evidence_type=evidence_type,
-                    supports_claim=supports_claim, viewport=viewport, scope=scope,
-                    action_category=action_category, requires_write=requires_write,
-                    action_executed=executed_actions,
-                    full_page=full_page,
-                )
+                with _request_guard(context, allowed_methods, owned_context=True) as check_requests:
+                    page = context.new_page()
+                    page.goto(url, wait_until="networkidle")
+                    check_requests()
+                    # Validate syntax. Controls revealed by a click may currently have zero matches.
+                    for selector in [*(item["selector"] for item in selectors), *navigation_selectors]:
+                        page.locator(selector).count()
+                    for selector in click_selectors or []:
+                        locator = page.locator(selector).first
+                        can_write = _guard_click_element(locator, selector, scope, action_category, read_only_guard)
+                        if can_write:
+                            allowed_methods.update(_WRITE_METHODS[action_category])
+                        click_attempted = True
+                        try:
+                            locator.click()
+                            page.wait_for_timeout(120)
+                            check_requests()
+                        finally:
+                            allowed_methods.clear()
+                    if scroll_to_selector:
+                        page.locator(scroll_to_selector).first.scroll_into_view_if_needed()
+                        page.wait_for_timeout(120)
+                    return capture_from_page(
+                        page, workspace_dir, url=None, output_raw_path=output_raw_path, selectors=selectors,
+                        evidence_id=evidence_id, capture_id=capture_id, session_id=session_id,
+                        page_id=page_id, operation_id=operation_id, evidence_type=evidence_type,
+                        supports_claim=supports_claim, viewport=viewport, scope=scope,
+                        action_category=action_category, requires_write=requires_write,
+                        action_executed=click_attempted, full_page=full_page, check_requests=check_requests,
+                    )
             finally:
                 try:
                     if context is not None:
@@ -473,9 +506,14 @@ def capture_live_url(
                 finally:
                     if browser is not None:
                         browser.close()
-    except CaptureError:
-        raise
     except Exception as exc:
+        if click_attempted:
+            message = f"{exc} A click may already have triggered the operation. Verify its state before retrying."
+            if isinstance(exc, CapturePolicyError):
+                raise CapturePolicyError(replace(exc.decision, reason=message)) from exc
+            raise CaptureError(message) from exc
+        if isinstance(exc, CaptureError):
+            raise
         raise CaptureError("Live browser capture failed.") from exc
 
 

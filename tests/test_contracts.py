@@ -327,6 +327,12 @@ class ContractValidationTests(unittest.TestCase):
         )
         self.assertIn("REL_CURRENT_WITH_UNAPPROVED_GAPS", {e.code for e in validate_document("release", rel_gaps)})
 
+    def test_only_matching_active_evidence_verifies_an_operation(self):
+        for change in ({"status": "superseded", "superseded_by": "EV-000002"},
+                       {"operation_id": "OP-000002"}, {"page_id": "PG-000002"}):
+            errors = validate_cross_references(make_scope(), [make_operation()], [make_evidence(**change)], [], [])
+            self.assertEqual({e.code for e in errors}, {"XREF_EVIDENCE_MISMATCH", "XREF_INSUFFICIENT_EVIDENCE_TYPE"})
+
     def test_cross_references_and_markdown_claims(self) -> None:
         scope = make_scope()
         op = make_operation()

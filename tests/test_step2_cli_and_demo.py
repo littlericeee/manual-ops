@@ -21,6 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from examples.demo.app import create_server
 from ops import EXIT_OK, EXIT_POLICY
+from ops.capture import has_playwright
 try:
     from tests.test_contracts import make_evidence, make_operation, make_scope
 except ImportError:
@@ -31,6 +32,29 @@ CLI_PATH = REPO_ROOT / "scripts" / "manual_ops.py"
 
 
 class Step2CliAndDemoTests(unittest.TestCase):
+    @unittest.skipUnless(has_playwright(), "playwright not installed")
+    def test_limit_table_and_detail_display_literal_text(self):
+        from playwright.sync_api import sync_playwright
+        from examples.demo.app import _HTML_PAGE, INITIAL_LIMITS
+
+        row = {**INITIAL_LIMITS[0], "id": "sample's-limit", "counterparty": "Demo <b>group</b>",
+               "notes": "Notes <i>draft</i>"}
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.route("**/*", lambda route: route.fulfill(
+                    content_type="application/json", body=json.dumps({"items": [row]}))
+                    if "/api/" in route.request.url else route.fulfill(content_type="text/html", body=_HTML_PAGE))
+                page.goto("https://example.test/")
+                cells = page.locator("#limits-tbody tr").first.locator("td")
+                self.assertEqual(cells.nth(1).text_content(), row["counterparty"])
+                page.get_by_role("button", name="View Detail").click()
+                self.assertIn(row["notes"], page.locator("#detail-body").text_content())
+                self.assertEqual(page.locator("#detail-body i, #limits-tbody b").count(), 0)
+            finally:
+                browser.close()
+
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(CLI_PATH), *args],

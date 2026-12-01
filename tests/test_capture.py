@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import copy
+import errno
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +13,7 @@ import tempfile
 import threading
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
 from PIL import Image
 
@@ -63,6 +66,12 @@ class FakeLocator:
         self.page.events.append(("first", self.selector))
         return self
 
+    def evaluate(self, script):
+        return {"text": self.selector}
+
+    def count(self):
+        return 1
+
     def is_visible(self):
         self.page.events.append(("visible", self.selector))
         return self.visible
@@ -82,6 +91,7 @@ class FakeLocator:
 
 class FakePage:
     def __init__(self):
+        self.context = SimpleNamespace(route=lambda *args: None, unroute=lambda *args: None)
         self.events = []
         self.screenshot_calls = []
         self.image_size = (1280, 720)
@@ -147,6 +157,76 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(dom_box["bbox"], self.page.locators[selector].boxes[1])
         self.assertEqual([event for event in self.page.events if event[0] == "wait"], [("wait", 120)])
         self.assertEqual([p.name for p in self.workspace.iterdir()], ["raw.png"])
+
+    def test_scroll_offsets_are_resampled_in_document_coordinates(self):
+        self.page.image_size = (1900, 2400)
+        loc = self.page.locators[SELECTORS[0]["selector"]]
+        loc.boxes = [dict(box, x=20-dx, y=100-dy) for box, (dx, dy) in
+                     zip(loc.boxes, [(40, 500), (60, 580), (40, 510)])]
+        self.page.evaluate = Mock(side_effect=[(40, 500), (60, 580), (40, 510)])
+        doc = self.capture(full_page=True, selectors=SELECTORS[:1])
+        self.assertEqual((doc["dom_boxes"][0]["bbox"]["x"], doc["dom_boxes"][0]["bbox"]["y"]), (20, 100))
+
+    def _run_browser(self, *, navigate=None, click=None, label="Query", **overrides):
+        context = MagicMock()
+        context.new_page.return_value = self.page
+        driver = MagicMock()
+        driver.chromium.launch.return_value.new_context.return_value = context
+        manager = MagicMock()
+        manager.__enter__.return_value = driver
+        module = ModuleType("playwright.sync_api")
+        module.sync_playwright = lambda: manager
+
+        def request(method):
+            handler = context.route.call_args.args[1]
+            route = Mock()
+            route.request.method = method
+            handler(route)
+            return route
+
+        self.page.goto = Mock(side_effect=lambda *a, **kw: navigate(request) if navigate else None)
+        locator = self.page.locators[SELECTORS[0]["selector"]]
+        locator.evaluate = Mock(return_value={"text": label})
+        locator.click = Mock(side_effect=lambda: click(request) if click else None)
+        args = {**IDS, "url": "https://example.test", "output_raw_path": self.output,
+                "selectors": SELECTORS[:1], **overrides}
+        with patch("ops.capture.has_playwright", return_value=True), patch.dict(sys.modules, {"playwright.sync_api": module}):
+            return capture_live_url(self.workspace, **args)
+
+    def test_navigation_without_scope_blocks_mutating_requests_before_capture(self):
+        requests = []
+        with self.assertRaisesRegex(CapturePolicyError, "POST"):
+            self._run_browser(navigate=lambda send: requests.append(send("POST")))
+        requests[0].abort.assert_called_once()
+        self.assertFalse(self.output.exists())
+
+    def test_controlled_write_checks_intent_and_method_and_warns_after_click(self):
+        args = {"scope": make_scope(access_mode="controlled_write", allowed_actions=["create"],
+                                    forbidden_actions=["delete"]), "action_category": "create",
+                "click_selectors": [SELECTORS[0]["selector"]]}
+        with self.assertRaises(CapturePolicyError):
+            self._run_browser(label="Delete", **args)
+        self.page.locators[args["click_selectors"][0]].click.assert_not_called()
+        for method in ("DELETE", "PATCH"):
+            with self.subTest(method=method), self.assertRaisesRegex(CapturePolicyError, "may already"):
+                self._run_browser(label="Create", click=lambda send: send(method), **args)
+        with patch.object(self.page, "screenshot", side_effect=RuntimeError("unavailable")):
+            with self.assertRaisesRegex(CaptureError, "may already"):
+                self._run_browser(label="Create", **args)
+        routed = []
+        self._run_browser(label="Create", click=lambda send: routed.append(send("POST")), **args)
+        routed[0].continue_.assert_called_once()
+
+    def test_live_preflight_precedes_browser_for_all_metadata(self):
+        for change in [*({key: ""} for key in IDS), {"supports_claim": ""}, {"evidence_type": "other"},
+                       {"selectors": [None]}, {"click_selectors": [" "]}, {"viewport_height": 0},
+                       {"output_raw_path": self.workspace.parent / "invalid.png"}]:
+            args = {**IDS, "selectors": SELECTORS, "output_raw_path": self.output, "scope": make_scope(),
+                    "click_selectors": [SELECTORS[0]["selector"]], **change}
+            with self.subTest(change=change), patch("ops.capture.has_playwright") as launch:
+                with self.assertRaises(CaptureError):
+                    capture_live_url(self.workspace, url="https://example.test", **args)
+                launch.assert_not_called()
 
     def test_full_page_capture_accepts_long_page_boxes_and_records_png_size(self) -> None:
         self.page.image_size = (1280, 2400)
@@ -278,6 +358,35 @@ class CaptureTests(unittest.TestCase):
         capability.assert_not_called()
         self.assertIn("scope", caught.exception.decision.reason.lower())
 
+    def test_concurrent_publish_has_one_verified_winner(self):
+        from ops import capture
+        original_verify = capture.verify_png_image
+        for fallback in (False, True):
+            target = self.workspace / f"race-{fallback}.png"
+            ready = threading.Barrier(2)
+
+            def verify(path):
+                result = original_verify(path)
+                self.assertNotEqual(path, target)
+                ready.wait(timeout=8)
+                return result
+
+            def publish(i):
+                page = FakePage()
+                page.screenshot = lambda **kwargs: Image.new("RGB", (1280, 720), i).save(kwargs["path"])
+                try:
+                    result = capture_from_page(page, self.workspace, output_raw_path=target, selectors=[],
+                                               viewport=VIEWPORT, **IDS)
+                except CaptureError:
+                    return None
+                return result["raw_image"]["sha256"]
+
+            links = (patch("ops.images.os.link", side_effect=OSError(errno.EOPNOTSUPP, "unsupported"))
+                     if fallback else nullcontext())
+            with links, patch.object(capture, "verify_png_image", side_effect=verify), ThreadPoolExecutor(2) as pool:
+                winners = [digest for digest in pool.map(publish, (1, 2)) if digest]
+            self.assertEqual(winners, [original_verify(target)[2]])
+
     def test_raw_created_during_screenshot_is_preserved(self) -> None:
         screenshot = self.page.screenshot
 
@@ -301,7 +410,7 @@ class CaptureTests(unittest.TestCase):
                     if close_error:
                         raise RuntimeError("context close failed")
 
-                context = SimpleNamespace(new_page=lambda: self.page, close=close_context)
+                context = SimpleNamespace(route=lambda *args: None, unroute=lambda *args: None, new_page=lambda: self.page, close=close_context)
                 browser = SimpleNamespace(new_context=lambda **kwargs: context, close=lambda: closed.append("browser"))
 
                 class Manager:
@@ -327,7 +436,7 @@ class CaptureTests(unittest.TestCase):
             with self.subTest(persistent=persistent, host=host):
                 page = FakePage()
                 events = []
-                context = SimpleNamespace(new_page=lambda: page, close=lambda: events.append("context closed"))
+                context = SimpleNamespace(route=lambda *args: None, unroute=lambda *args: None, new_page=lambda: page, close=lambda: events.append("context closed"))
 
                 def new_context(**kwargs):
                     events.append(("context", kwargs))
@@ -393,7 +502,7 @@ class CaptureTests(unittest.TestCase):
     def test_manual_login_uses_visible_persistent_context_waits_and_closes(self) -> None:
         events = []
         page = FakePage()
-        context = SimpleNamespace(new_page=lambda: page, close=lambda: events.append("context closed"))
+        context = SimpleNamespace(route=lambda *args: None, unroute=lambda *args: None, new_page=lambda: page, close=lambda: events.append("context closed"))
 
         def launch_persistent(**kwargs):
             events.append(("persistent", kwargs))
@@ -480,8 +589,13 @@ class LiveCaptureTests(unittest.TestCase):
                 self.assertEqual(validate_document("evidence", updated), [])
                 self.assertEqual(entry["parent_sha256"], doc["raw_image"]["sha256"])
 
-                # Read-only DOM guard allows opening create modal to inspect fields,
-                # but blocks clicking the Submit button even if caller lies action_category="query"
+                capture_live_url(
+                    workspace, url=f"http://127.0.0.1:{server.server_port}/",
+                    output_raw_path=workspace / "form.png",
+                    selectors=[{"selector": "[data-testid='btn-submit-create']", "label": "Submit"}],
+                    click_selectors=["[data-testid='btn-new-limit']"], scope=make_scope(), **IDS,
+                )
+                # Inspecting the form does not authorize its submit button.
                 with self.assertRaises(CapturePolicyError):
                     capture_live_url(
                         workspace, url=f"http://127.0.0.1:{server.server_port}/",

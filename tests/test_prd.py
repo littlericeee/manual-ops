@@ -102,6 +102,7 @@ class PrdTests(unittest.TestCase):
         doc = Document()
         doc.add_heading("Limit Rules", level=1)
         doc.add_paragraph("Read-only exposure check rules.")
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = "Rule table"
         doc.add_heading("Export Format", level=2)
         doc.add_paragraph("CSV columns include Limit ID and Status.")
         doc.save(str(docx_path))
@@ -114,6 +115,9 @@ class PrdTests(unittest.TestCase):
                 source_file=docx_path,
             )
 
+        for bad in (".", ".."):
+            with self.subTest(bad=bad), self.assertRaises(PrdError):
+                import_prd(self.ws, module_id=bad, title="Invalid Module", source_file=docx_path)
         rec = import_prd(
             self.ws,
             module_id="MOD-LIMIT",
@@ -124,6 +128,24 @@ class PrdTests(unittest.TestCase):
         self.assertEqual([s["heading"] for s in rec["sections"]], ["Limit Rules", "Export Format"])
         loaded = read_prd_section(self.ws, prd_id=rec["prd_id"], section_index=2)
         self.assertIn("CSV columns include Limit ID", loaded["matched_sections"][0]["content"])
+        self.assertNotIn("Rule table", loaded["matched_sections"][0]["content"])
+        first = read_prd_section(self.ws, prd_id=rec["prd_id"], section_index=1)
+        self.assertIn("Rule table", first["matched_sections"][0]["content"])
+
+    def test_concurrent_imports_preserve_both_records(self):
+        source = self.src_dir / "prd.md"
+        source.write_text("# Rules\n", encoding="utf-8")
+        command = [sys.executable, str(SCRIPTS_DIR / "manual_ops.py"), "prd", "import",
+                   "--workspace", str(self.ws), "--file", str(source), "--title", "Rules", "--module-id"]
+        processes = [subprocess.Popen([*command, module], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True) for module in ("first", "second", "third")]
+        ids = []
+        for process in processes:
+            output, error = process.communicate(timeout=40)
+            self.assertEqual(process.returncode, 0, error)
+            ids.append(json.loads(output)["prd_id"])
+        self.assertEqual(sorted(ids), ["PRD-000001", "PRD-000002", "PRD-000003"])
+        self.assertEqual({record["prd_id"] for record in list_prds(self.ws)}, set(ids))
 
     def test_cli_prd_import_list_read_and_validate(self) -> None:
         txt_file = self.src_dir / "plain_notes.txt"

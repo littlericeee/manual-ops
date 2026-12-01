@@ -29,7 +29,7 @@ def resolve_default_contracts_dir() -> Path:
     candidates = (
         REPO_ROOT / "contracts",
         Path(sys.prefix) / "share" / "manual-ops" / "contracts",
-        Path(site.USER_BASE) / "share" / "manual-ops" / "contracts",
+        Path(site.getuserbase()) / "share" / "manual-ops" / "contracts",
     )
     for candidate in candidates:
         if (candidate / "scope.schema.json").is_file():
@@ -311,6 +311,9 @@ def _check_qa_semantics(data: dict[str, Any]) -> list[ValidationErrorItem]:
                     message="QA verdict 'passed' requires page_count >= 1 and matching pages entries.",
                 )
             )
+        if sorted(p["page_number"] for p in data["pages"]) != list(range(1, len(data["pages"]) + 1)):
+            errors.append(ValidationErrorItem("QA_PAGE_NUMBERS", "/pages",
+                                              "Passed QA requires unique page numbers from 1 to page_count."))
         for idx, page in enumerate(data["pages"]):
             if page["status"] != "pass" or not page["rendered_image_path"]:
                 errors.append(
@@ -326,12 +329,12 @@ def _check_qa_semantics(data: dict[str, Any]) -> list[ValidationErrorItem]:
 def _check_release_semantics(data: dict[str, Any]) -> list[ValidationErrorItem]:
     errors: list[ValidationErrorItem] = []
     cov = data["coverage_summary"]
-    if cov["unresolved_gaps"] > 0 and not data["explicit_gaps"]:
+    if len({(g["operation_id"], g["gap"]) for g in data["explicit_gaps"]}) < cov["unresolved_gaps"]:
         errors.append(
             ValidationErrorItem(
                 code="REL_MISSING_EXPLICIT_GAPS",
                 path="/explicit_gaps",
-                message="unresolved_gaps > 0 requires explicit_gaps entries.",
+                message="Each unresolved gap requires a distinct explicit_gaps entry.",
             )
         )
     qa_ref = data["qa_ref"]
@@ -470,6 +473,12 @@ def validate_cross_references(
                         message=f"Referenced evidence {eid} does not exist.",
                     )
                 )
+            elif (ev_by_id[eid]["status"] != "active" or ev_by_id[eid]["operation_id"] != op_id
+                  or ev_by_id[eid]["page_id"] != op["page_id"]):
+                errors.append(ValidationErrorItem(
+                    "XREF_EVIDENCE_MISMATCH", f"/operations/{op_id}/evidence_ids",
+                    f"Evidence {eid} must be active and belong to this operation and page.",
+                ))
             else:
                 referenced_evs.append(ev_by_id[eid])
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import errno
 import hashlib
 import math
 import os
@@ -12,7 +13,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter
 
-from ops import EXIT_INTEGRITY
+from ops import EXIT_INTEGRITY, workspace_lock
 from ops.contracts import (
     MAX_ANNOTATIONS_PER_IMAGE,
     MAX_SINGLE_ANNOTATION_RATIO,
@@ -69,6 +70,22 @@ def ensure_workspace_relative(workspace_dir: Path, path: Path) -> str:
         return relative
     except (OSError, RuntimeError, ValueError) as exc:
         raise ImageIntegrityError("Cannot resolve image path.") from exc
+
+
+def publish_new_image(workspace: Path, temporary: Path, output: Path) -> None:
+    """Publish verified bytes once. Callers own cleanup of the temporary name."""
+    ensure_workspace_relative(workspace, output)
+    try:
+        os.link(temporary, output)
+    except FileExistsError as exc:
+        raise ImageIntegrityError("Image output already exists.") from exc
+    except OSError as exc:
+        if exc.errno not in {errno.EXDEV, errno.ENOSYS, errno.EOPNOTSUPP, errno.EPERM, errno.EACCES}:
+            raise
+        with workspace_lock(workspace):
+            if output.exists() or output.is_symlink():
+                raise ImageIntegrityError("Image output already exists.")
+            os.replace(temporary, output)
 
 
 def _bbox(rect: dict[str, Any]) -> dict[str, float]:
@@ -145,9 +162,9 @@ def process_image_pipeline(
     """
     ensure_workspace_relative(workspace_dir, raw_path)
     relative_output = ensure_workspace_relative(workspace_dir, output_path)
+    if output_path.exists() or output_path.is_symlink() or output_path.resolve() == raw_path.resolve():
+        raise ImageIntegrityError("Derived image must not overwrite an existing path.")
     raw_path, output_path = raw_path.resolve(), output_path.resolve()
-    if output_path == raw_path:
-        raise ImageIntegrityError("Derived image must not overwrite the raw image.")
     raw_width, raw_height, raw_sha_before = verify_png_image(raw_path)
     _stroke(stroke_px)
     if type(pad_px) is not int or pad_px < 0 or type(blur_radius) is not int or blur_radius < 0:
@@ -199,12 +216,12 @@ def process_image_pipeline(
                 image.save(target, format="PNG")
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(temporary_path, output_path)
+            width, height, digest = verify_png_image(temporary_path)
         finally:
             image.close()
         if sha256_file(raw_path) != raw_sha_before:
             raise ImageIntegrityError("Raw image changed during processing.")
-        width, height, digest = verify_png_image(output_path)
+        publish_new_image(workspace_dir, temporary_path, output_path)
     except ImageIntegrityError:
         raise
     except (OSError, ValueError) as exc:

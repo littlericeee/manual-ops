@@ -22,7 +22,7 @@ from ops.document import (  # noqa: E402
     parse_constrained_markdown,
 )
 from ops.images import sha256_file  # noqa: E402
-from ops.templates import extract_reference_profile, inspect_custom_template  # noqa: E402
+from ops.templates import extract_reference_profile, get_builtin_profile, inspect_custom_template  # noqa: E402
 try:
     from tests.test_contracts import make_evidence
 except ImportError:
@@ -241,7 +241,11 @@ class DocumentBuilderTests(unittest.TestCase):
         custom_source = self.ws / "custom.docx"
         custom_doc = Document()
         custom_doc.add_paragraph("{{SECTION_TITLE}} / {{VERSION}}")
-        custom_doc.sections[0].header.paragraphs[0].text = "{{SECTION_TITLE}}"
+        header = custom_doc.sections[0].header.paragraphs[0]
+        run = header.add_run("{{SECTION")
+        run.add_picture(str(self.img1))
+        header.add_run("_TITLE}}")
+        custom_doc.sections[0].footer.paragraphs[0].text = "Template footer {{VERSION}}"
         table = custom_doc.add_table(rows=1, cols=1)
         table.cell(0, 0).text = "{{VERSION}}"
         custom_doc.save(custom_source)
@@ -249,6 +253,7 @@ class DocumentBuilderTests(unittest.TestCase):
         custom_profile = inspect_custom_template(
             self.ws, template_docx=custom_source, locale="en-US", profile_id="TPL-300002"
         )
+        custom_profile["page_setup"]["show_page_numbers"] = True
         custom_result = build_section_docx(
             self.ws, section_title="Custom Mode", markdown_files=[md],
             output_docx_path=self.ws / "manuals" / "custom-mode.docx",
@@ -259,8 +264,46 @@ class DocumentBuilderTests(unittest.TestCase):
         self.assertIn("Custom Mode / v2.4", rendered_text)
         self.assertEqual(rendered.tables[0].cell(0, 0).text, "v2.4")
         self.assertEqual(rendered.sections[0].header.paragraphs[0].text, "Custom Mode")
+        self.assertEqual(len(rendered.sections[0].header._element.xpath(".//w:drawing")), 1)
+        self.assertEqual(rendered.sections[0].footer.paragraphs[0].text, "Template footer v2.4")
+        self.assertEqual(len(rendered.sections[0].footer._element.xpath(".//w:fldSimple")), 1)
         self.assertEqual(custom_source.read_bytes(), original)
         self.assertEqual(custom_result["template_mode"], "custom_template")
+
+    def test_nested_lists_mixed_images_and_per_source_paths(self):
+        sources = []
+        for name, color in (("first", "red"), ("second", "blue")):
+            folder = self.ws / name
+            folder.mkdir()
+            Image.new("RGB", (20, 20), color).save(folder / "item.png")
+            sources.append(folder / "source.md")
+        sources[0].write_text(
+            "1. Parent\n\n   Parent continuation\n\n"
+            "   1. Child\n      - Leaf ![List](item.png) tail\n2. Sibling\n\n"
+            "| Header |\n| --- |\n| Cell ![Table](item.png) |\n", encoding="utf-8")
+        sources[1].write_text("> Quote ![Quoted](item.png) after\n", encoding="utf-8")
+        profile = get_builtin_profile("modern-saas", locale="en-US")
+        profile["figure_rules"]["caption_position"] = "above"
+        output = self.ws / "out.docx"
+        result = build_section_docx(self.ws, section_title="Mixed", markdown_files=sources,
+                                    output_docx_path=output, template_profile=profile)
+        doc = Document(output)
+        images = doc._element.body.xpath(".//w:drawing")
+        self.assertEqual(len(images), 3)
+        for n, (drawing, caption) in enumerate(zip(images, ["List", "Table", "Quoted"]), 1):
+            p = drawing.xpath("ancestor::w:p")[0]
+            self.assertEqual("".join(p.getprevious().itertext(qn("w:t"))), f"Figure {n}: {caption}")
+        self.assertEqual(len(doc.tables[-1].cell(1, 0)._tc.xpath(".//w:drawing")), 1)
+        self.assertEqual(result["embedded_images"], [
+            {"path": f"{name}/item.png", "sha256": sha256_file(self.ws / name / "item.png")}
+            for name in ("first", "second")])
+        numbers = {p.text: p._p.xpath("./w:pPr/w:numPr/w:numId/@w:val")[0] for p in doc.paragraphs
+                   if p.text in {"Parent", "Child", "Sibling"}}
+        self.assertEqual(numbers["Parent"], numbers["Sibling"])
+        self.assertNotEqual(numbers["Child"], numbers["Parent"])
+        levels = [p.paragraph_format.left_indent.inches for p in doc.paragraphs
+                  if p.text.strip() in {"Parent", "Parent continuation", "Child", "Leaf"}]
+        self.assertEqual(levels, [0.25, 0.25, 0.5, 0.75])
 
     def test_structure_warnings_and_strict_structure(self) -> None:
         md = self.ws / "manuals" / "incomplete.md"

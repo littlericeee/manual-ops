@@ -13,11 +13,11 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
-from typing import Any
+from typing import Any, Callable
 
-from ops import CONTRACT_VERSION, EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_INTEGRITY
+from ops import CONTRACT_VERSION, EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_INTEGRITY, workspace_locked
 from ops.contracts import validate_document
-from ops.images import ImageIntegrityError, ensure_workspace_relative, sha256_file
+from ops.images import ImageIntegrityError, ensure_workspace_relative, sha256_file, verify_png_image
 from ops.sanitize import scan_directory_detailed
 
 
@@ -76,9 +76,12 @@ def _sync_sqlite(
     releases: list[dict[str, Any]] | None = None,
     qa_doc: dict[str, Any] | None = None,
     audit_events: list[tuple[str, str, dict[str, Any]]] | None = None,
+    write_manifests: Callable[[], None] | None = None,
 ) -> None:
     db_path = workspace_dir / "state.sqlite"
     if not db_path.is_file():
+        if write_manifests:
+            write_manifests()
         return
     with closing(
         sqlite3.connect(db_path.resolve().as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=5.0)
@@ -88,6 +91,15 @@ def _sync_sqlite(
         db.execute("BEGIN IMMEDIATE")
         try:
             if qa_doc is not None:
+                qa_id = qa_doc["qa_id"]
+                row = db.execute("SELECT document FROM qa_records WHERE qa_id=?", (qa_id,)).fetchone()
+                if row and json.loads(row[0])["release_id"] != qa_doc["release_id"]:
+                    raise ReleaseContractError(f"QA ID {qa_id} already belongs to another release.")
+                db.execute(
+                    "INSERT INTO id_sequences(kind, value) VALUES ('qa', ?) "
+                    "ON CONFLICT(kind) DO UPDATE SET value=MAX(value, excluded.value)",
+                    (int(qa_id.split("-")[1]),),
+                )
                 db.execute(
                     "INSERT INTO qa_records(qa_id, document) VALUES (?, ?) "
                     "ON CONFLICT(qa_id) DO UPDATE SET document=excluded.document",
@@ -96,7 +108,8 @@ def _sync_sqlite(
             for rel in releases or []:
                 db.execute(
                     "INSERT INTO releases(release_id, document) VALUES (?, ?) "
-                    "ON CONFLICT(release_id) DO UPDATE SET document=excluded.document",
+                    "ON CONFLICT(release_id) DO UPDATE SET document=excluded.document "
+                    "WHERE releases.document != excluded.document",
                     (rel["release_id"], json.dumps(rel, ensure_ascii=False, sort_keys=True)),
                 )
             for event_type, entity_id, payload in audit_events or []:
@@ -104,6 +117,8 @@ def _sync_sqlite(
                     "INSERT INTO audit_events(timestamp, event_type, entity_id, payload) VALUES (?, ?, ?, ?)",
                     (_utc_now(), event_type, entity_id, json.dumps(payload, ensure_ascii=False, sort_keys=True)),
                 )
+            if write_manifests:
+                write_manifests()
             db.execute("COMMIT")
         except Exception:
             if db.in_transaction:
@@ -117,17 +132,34 @@ def _validate_or_raise(kind: str, payload: dict[str, Any]) -> None:
         raise ReleaseContractError("; ".join(f"{e.code} {e.path}: {e.message}" for e in errors))
 
 
+def _release_member(ws: Path, release_id: str, path: Path) -> Path:
+    if release_id in {"", ".", ".."} or Path(release_id).name != release_id:
+        raise ReleaseContractError("Invalid release directory name.")
+    try:
+        relative = Path(ensure_workspace_relative(ws, path))
+    except ImageIntegrityError as exc:
+        raise ReleaseError(f"Release path escapes workspace: {path}") from exc
+    if Path("releases", release_id) not in relative.parents:
+        raise ReleaseError(f"File is outside releases/{release_id}/: {path}")
+    return ws / relative
+
+
 def _load_release_json(workspace_dir: Path, release_id: str) -> tuple[Path, dict[str, Any]]:
     rel_file = workspace_dir / "releases" / release_id / "release.json"
+    _release_member(workspace_dir, release_id, rel_file)
     if not rel_file.is_file():
         raise ReleaseError(f"Release manifest not found: {rel_file}")
     try:
         loaded = json.loads(rel_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ReleaseError(f"Failed to read release manifest {rel_file}: {exc}") from exc
+    _validate_or_raise("release", loaded)
+    if loaded["release_id"] != release_id or loaded["release_dir"] != f"releases/{release_id}":
+        raise ReleaseContractError("Manifest identity does not match its release directory.")
     return rel_file, loaded
 
 
+@workspace_locked
 def stage_candidate_release(
     workspace_dir: Path,
     *,
@@ -147,6 +179,7 @@ def stage_candidate_release(
         raise ReleaseContractError("artifact_files must contain at least one artifact.")
 
     release_dir = ws / "releases" / release_id
+    _release_member(ws, release_id, release_dir / "release.json")
     if release_dir.exists():
         raise ReleaseError(f"Release directory already exists and is immutable: {release_dir}")
 
@@ -279,6 +312,7 @@ def render_docx_pages(docx_path: Path, output_dir: Path) -> dict[str, Any]:
     }
 
 
+@workspace_locked
 def record_layout_qa(
     workspace_dir: Path,
     *,
@@ -295,6 +329,10 @@ def record_layout_qa(
     """Record layout QA verdict for a candidate release and link qa_ref."""
     ws = workspace_dir.resolve()
     rel_file, release_doc = _load_release_json(ws, release_id)
+    current = ws / "current.json"
+    visible_id = json.loads(current.read_text(encoding="utf-8")).get("release_id") if current.is_file() else None
+    if release_doc["lifecycle"] != "candidate" or visible_id == release_id:
+        raise ReleaseContractError("Layout QA can only be recorded for a candidate release.")
     release_dir = (ws / "releases" / release_id).resolve()
 
     art_abs = artifact_path.resolve()
@@ -325,6 +363,16 @@ def record_layout_qa(
         "checked_at": _utc_now(),
     }
     _validate_or_raise("qa", qa_doc)
+    if verdict == "passed":
+        for page in pages:
+            path = ws / page["rendered_image_path"]
+            try:
+                ensure_workspace_relative(ws, path)
+                if not path.is_file():
+                    raise ReleaseContractError(f"Missing QA page image: {path}")
+                verify_png_image(path)
+            except ImageIntegrityError as exc:
+                raise ReleaseContractError(f"Invalid QA page image: {path}") from exc
 
     updated_release = dict(release_doc)
     updated_release["qa_ref"] = {
@@ -334,17 +382,21 @@ def record_layout_qa(
     }
     _validate_or_raise("release", updated_release)
 
-    _atomic_write_json(release_dir / "qa.json", qa_doc)
-    _atomic_write_json(rel_file, updated_release)
+    def write_manifests() -> None:
+        _atomic_write_json(release_dir / "qa.json", qa_doc)
+        _atomic_write_json(rel_file, updated_release)
+
     _sync_sqlite(
         ws,
         releases=[updated_release],
         qa_doc=qa_doc,
+        write_manifests=write_manifests,
         audit_events=[("qa_recorded", qa_id, qa_doc)],
     )
     return qa_doc
 
 
+@workspace_locked
 def promote_release(workspace_dir: Path, *, release_id: str) -> dict[str, Any]:
     """Verify all release gates and atomically switch current.json to release_id."""
     ws = workspace_dir.resolve()
@@ -389,7 +441,8 @@ def promote_release(workspace_dir: Path, *, release_id: str) -> dict[str, Any]:
     qa_doc = json.loads(qa_file.read_text(encoding="utf-8"))
     _validate_or_raise("qa", qa_doc)
     if (
-        qa_doc["qa_id"] != qa_ref["qa_id"]
+        qa_doc["release_id"] != release_id
+        or qa_doc["qa_id"] != qa_ref["qa_id"]
         or qa_doc["verdict"] != "passed"
         or qa_doc["artifact_sha256"] != qa_ref["artifact_sha256"]
         or qa_doc["artifact_sha256"] not in live_artifact_hashes
@@ -397,7 +450,19 @@ def promote_release(workspace_dir: Path, *, release_id: str) -> dict[str, Any]:
         raise ReleaseContractError(f"QA record mismatch for {release_id}; promotion rejected.")
 
     cov = release_doc["coverage_summary"]
-    if cov["unresolved_gaps"] > 0 and (not release_doc["allow_with_gaps"] or not release_doc["explicit_gaps"]):
+    explicit = {(item["operation_id"], item["gap"]) for item in release_doc["explicit_gaps"]}
+    database = ws / "state.sqlite"
+    if database.is_file():
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute("SELECT document FROM operations WHERE scope_id=? AND scope_version=?",
+                              (release_doc["scope_id"], release_doc["scope_version"]))
+            operations = (json.loads(doc) for (doc,) in rows)
+            registered = {(op["operation_id"], gap) for op in operations for gap in op["gaps"]}
+        if registered - explicit or (registered and not release_doc["allow_with_gaps"]):
+            raise ReleaseContractError("Registered operation gaps must be disclosed and authorized for promotion.")
+    if cov["unresolved_gaps"] > 0 and (
+        not release_doc["allow_with_gaps"] or len(explicit) < cov["unresolved_gaps"]
+    ):
         raise ReleaseContractError(
             f"Cannot promote {release_id} with unresolved_gaps > 0 without allow_with_gaps=True and explicit_gaps."
         )
@@ -446,6 +511,7 @@ def promote_release(workspace_dir: Path, *, release_id: str) -> dict[str, Any]:
     return promoted_doc
 
 
+@workspace_locked
 def recover_release_state(workspace_dir: Path) -> dict[str, Any]:
     """Reconcile release manifests using current.json as the single visibility source of truth."""
     ws = workspace_dir.resolve()
@@ -464,7 +530,7 @@ def recover_release_state(workspace_dir: Path) -> dict[str, Any]:
 
     if releases_root.is_dir():
         for rel_file in sorted(releases_root.glob("*/release.json")):
-            rel_doc = json.loads(rel_file.read_text(encoding="utf-8"))
+            rel_file, rel_doc = _load_release_json(ws, rel_file.parent.name)
             rid = rel_doc["release_id"]
             lifecycle = rel_doc["lifecycle"]
 
@@ -477,7 +543,7 @@ def recover_release_state(workspace_dir: Path) -> dict[str, Any]:
                     _validate_or_raise("release", fixed)
                     _atomic_write_json(rel_file, fixed)
                     reconciled_ids.append(rid)
-                    reconciled_docs.append(fixed)
+                    rel_doc = fixed
             elif active_release_id is not None and (lifecycle == "current" or rid == previous_release_id):
                 if lifecycle != "archived":
                     fixed = dict(rel_doc)
@@ -485,9 +551,10 @@ def recover_release_state(workspace_dir: Path) -> dict[str, Any]:
                     _validate_or_raise("release", fixed)
                     _atomic_write_json(rel_file, fixed)
                     reconciled_ids.append(rid)
-                    reconciled_docs.append(fixed)
+                    rel_doc = fixed
             elif lifecycle == "candidate":
                 candidates.append(rid)
+            reconciled_docs.append(rel_doc)
 
     if reconciled_docs:
         _sync_sqlite(
@@ -499,7 +566,7 @@ def recover_release_state(workspace_dir: Path) -> dict[str, Any]:
                     active_release_id or "none",
                     {"active_release_id": active_release_id, "reconciled_releases": reconciled_ids},
                 )
-            ],
+            ] if reconciled_ids else [],
         )
 
     return {
@@ -525,19 +592,22 @@ def export_public_bundle(workspace_dir: Path, *, release_id: str, export_dir: Pa
     exported_files: list[dict[str, str]] = []
     copy_specs: list[tuple[Path, str | None]] = [(rel_file, None)]
     qa_file = ws / "releases" / release_id / "qa.json"
-    if qa_file.is_file():
+    if qa_file.is_file() or qa_file.is_symlink():
         copy_specs.append((qa_file, None))
     for art in release_doc["artifacts"]:
-        copy_specs.append(((ws / art["path"]).resolve(), art["sha256"]))
+        copy_specs.append((ws / art["path"], art["sha256"]))
 
     try:
-        for src_abs, expected_sha in copy_specs:
+        for src, expected_sha in copy_specs:
+            src_abs = _release_member(ws, release_id, src)
             if not src_abs.is_file():
                 raise ReleaseError(f"Release file missing during export: {src_abs}")
             actual_src_sha = sha256_file(src_abs)
             if expected_sha is not None and actual_src_sha != expected_sha:
                 raise ReleaseError(f"Artifact SHA256 mismatch during export: {src_abs.name}")
-            dst = tmp_root / src_abs.name
+            dst = tmp_root / src.name
+            if dst.exists():
+                raise ReleaseError(f"Duplicate export file name: {dst.name}")
             shutil.copy2(src_abs, dst)
             copied_sha = sha256_file(dst)
             if copied_sha != actual_src_sha:

@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -34,7 +36,7 @@ TEMPLATE_PRESETS = ("modern-saas", "enterprise-sop", "quickstart-guide", "compli
 TEMPLATE_LOCALES = ("zh-CN", "en-US")
 
 
-def _read_json_file(path_str: str) -> tuple[Any | None, int]:
+def _read_json_file(path_str: str) -> tuple[Any, int]:
     file_path = Path(path_str)
     if not file_path.is_file():
         print(f"Error: file not found: {file_path}", file=sys.stderr)
@@ -319,13 +321,23 @@ def _parse_selectors(args: argparse.Namespace) -> tuple[list[dict[str, str]] | N
 
 def _cmd_capture_live(args: argparse.Namespace) -> int:
     from ops.capture import CaptureError, CapturePolicyError, MissingCapabilityError, capture_live_url
-    from ops.state import StateError, get_active_scope, get_operation, next_id, register_evidence
+    from ops.state import StateError, get_active_scope, get_operation, list_evidences, next_id, register_evidence
 
     ws = Path(args.workspace)
     selectors, code = _parse_selectors(args)
     if code != EXIT_OK or selectors is None:
         return code
 
+    if args.out_json:
+        output_json = Path(args.out_json)
+        if output_json.is_dir() or output_json.resolve() == Path(args.output_raw).resolve():
+            print("Error: evidence JSON requires a separate file destination.", file=sys.stderr)
+            return EXIT_INVALID_ARGS
+        try:
+            output_json.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"Error: cannot prepare evidence JSON directory: {exc}", file=sys.stderr)
+            return EXIT_INVALID_ARGS
     scope = None
     operation = None
     if (ws / "state.sqlite").is_file():
@@ -339,6 +351,9 @@ def _cmd_capture_live(args: argparse.Namespace) -> int:
     cap_id = args.capture_id
     if (ws / "state.sqlite").is_file():
         try:
+            if args.register and ev_id and any(ev["evidence_id"] == ev_id for ev in list_evidences(ws)):
+                print(f"Error: evidence {ev_id} is already registered.", file=sys.stderr)
+                return EXIT_CONTRACT
             if not ev_id:
                 ev_id = next_id(ws, "evidence")
             if not cap_id:
@@ -386,14 +401,17 @@ def _cmd_capture_live(args: argparse.Namespace) -> int:
         print(f"[CAPTURE_ERROR] {exc}", file=sys.stderr)
         return EXIT_INTEGRITY
 
-    if args.register:
-        try:
+    try:
+        if args.register:
             register_evidence(ws, doc)
-        except StateError as exc:
+        _write_optional_json(args.out_json, doc)
+    except (StateError, OSError) as exc:
+        if args.click:
+            print("A click may already have triggered the operation. Verify its state before retrying.", file=sys.stderr)
+        if isinstance(exc, StateError):
             return _handle_state_error(exc)
-
-    if args.out_json:
-        Path(args.out_json).write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"Error: cannot write evidence JSON: {exc}", file=sys.stderr)
+        return EXIT_INTEGRITY
     _print_json(doc)
     return EXIT_OK
 
@@ -420,6 +438,7 @@ def _cmd_capture_login(args: argparse.Namespace) -> int:
 
 
 def _cmd_image_annotate(args: argparse.Namespace) -> int:
+    from ops.state import StateError, register_evidence
     from ops.images import ImageIntegrityError, attach_derived_image, process_image_pipeline
 
     ws = Path(args.workspace)
@@ -435,6 +454,14 @@ def _cmd_image_annotate(args: argparse.Namespace) -> int:
             raw_path_str = str(ws / evidence_doc["raw_image"]["path"])
         else:
             print("Error: --raw-path is required unless --from-evidence-json is provided.", file=sys.stderr)
+            return EXIT_INVALID_ARGS
+
+    if args.attach_evidence_json:
+        if evidence_doc is None:
+            print("Error: --attach-evidence-json requires --from-evidence-json.", file=sys.stderr)
+            return EXIT_INVALID_ARGS
+        if Path(args.attach_evidence_json).resolve() in {Path(raw_path_str).resolve(), Path(args.output_path).resolve()}:
+            print("Error: attached evidence JSON must have a separate path from either image.", file=sys.stderr)
             return EXIT_INVALID_ARGS
 
     if args.annotations_json:
@@ -475,10 +502,11 @@ def _cmd_image_annotate(args: argparse.Namespace) -> int:
         )
         if evidence_doc is not None and args.attach_evidence_json:
             updated = attach_derived_image(evidence_doc, derived)
-            Path(args.attach_evidence_json).write_text(
-                json.dumps(updated, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            if (ws / "state.sqlite").is_file():
+                register_evidence(ws, updated, existing_only=True)
+            _write_optional_json(args.attach_evidence_json, updated)
+    except StateError as exc:
+        return _handle_state_error(exc)
     except ImageIntegrityError as exc:
         print(f"[IMAGE_INTEGRITY_ERROR] {exc}", file=sys.stderr)
         return EXIT_INTEGRITY
@@ -574,6 +602,13 @@ def _cmd_doc_build(args: argparse.Namespace) -> int:
     evidences, code = _read_json_array(args.evidences_json, "--evidences-json")
     if code != EXIT_OK:
         return code
+    ws = Path(args.workspace)
+    if not args.evidences_json:
+        from ops.state import StateError, list_evidences
+        try:
+            evidences = list_evidences(ws) if (ws / "state.sqlite").is_file() else None
+        except StateError as exc:
+            return _handle_state_error(exc)
     gaps, code = _read_json_array(args.gaps_json, "--gaps-json")
     if code != EXIT_OK:
         return code
@@ -588,7 +623,7 @@ def _cmd_doc_build(args: argparse.Namespace) -> int:
             section_title=args.section_title,
             markdown_files=[Path(path) for path in args.md],
             output_docx_path=Path(args.output_docx),
-            evidences=evidences if args.evidences_json else None,
+            evidences=evidences,
             explicit_gaps=gaps,
             include_gaps_appendix=args.include_gaps_appendix,
             template_docx_path=Path(args.template_docx) if args.template_docx else None,
@@ -601,11 +636,7 @@ def _cmd_doc_build(args: argparse.Namespace) -> int:
         )
     except DocumentBuildError as exc:
         return _handle_document_error(exc)
-    if args.out_json:
-        Path(args.out_json).write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+    _write_optional_json(args.out_json, result)
     _print_json(result)
     return EXIT_OK
 
@@ -617,7 +648,9 @@ def _handle_template_error(exc: Exception) -> int:
 
 def _write_optional_json(path_str: str | None, payload: Any) -> None:
     if path_str:
-        Path(path_str).write_text(
+        path = Path(path_str)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
@@ -872,6 +905,18 @@ def _manual_ops_hook_group(python: Path, event: str, matcher: str | None) -> dic
     return group
 
 
+def _is_installed_hook(item: Any, python: Path, entrypoint: str, event: str) -> bool:
+    if not isinstance(item, dict) or item.get("type") != "command" or not isinstance(item.get("command"), str):
+        return False
+    try:
+        args = shlex.split(item["command"])
+    except ValueError:
+        return False
+    if len(args) != 3 or args[1] not in {entrypoint, "${MANUAL_OPS_HOME}/scripts/hook_entry.py"} or args[2] != event:
+        return False
+    return args[0] == str(python) or bool(re.fullmatch(r"(pythonw?|pypy)[\d.]*(?:\.exe)?", Path(args[0]).name, re.I))
+
+
 def _merge_hook_config(existing: Any, python: Path) -> dict[str, Any]:
     config = dict(existing) if isinstance(existing, dict) else {}
     existing_hooks = config.get("hooks")
@@ -879,9 +924,17 @@ def _merge_hook_config(existing: Any, python: Path) -> dict[str, Any]:
     for host_event, (event, matcher) in _HOOK_EVENTS.items():
         current = hooks.get(host_event)
         groups = list(current) if isinstance(current, list) else []
-        groups = [group for group in groups if "hook_entry.py" not in json.dumps(group, ensure_ascii=False)]
-        groups.append(_manual_ops_hook_group(python, event, matcher))
-        hooks[host_event] = groups
+        ours = _manual_ops_hook_group(python, event, matcher)
+        entrypoint = shlex.split(ours["hooks"][0]["command"])[1]
+        retained = []
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                retained.append(group)
+                continue
+            entries = [item for item in group["hooks"] if not _is_installed_hook(item, python, entrypoint, event)]
+            if entries or not group["hooks"]:
+                retained.append({**group, "hooks": entries})
+        hooks[host_event] = [*retained, ours]
     config["hooks"] = hooks
     return config
 

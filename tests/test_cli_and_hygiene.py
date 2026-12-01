@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -43,6 +44,14 @@ class CliAndHygieneTests(unittest.TestCase):
         self.assertTrue(payload["core_ready"])
         self.assertTrue(payload["vendored_skills"]["app-docs"]["present"])
         self.assertTrue(payload["vendored_skills"]["app-docs"]["license_present"])
+
+    def test_renderer_requires_both_conversion_stages(self):
+        from ops.doctor import collect_capabilities
+        for programs, pymupdf, ready in (({"soffice"}, False, False), ({"pdftoppm"}, True, False),
+                                         ({"soffice"}, True, True), ({"libreoffice", "pdftoppm"}, False, True)):
+            with patch("ops.doctor.shutil.which", side_effect=lambda name: name if name in programs else None), \
+                 patch("ops.doctor.importlib.util.find_spec", side_effect=lambda name: object() if name == "pymupdf" and pymupdf else None):
+                self.assertEqual(collect_capabilities()["layout_qa_renderer_ready"], ready)
 
     def test_validate_cli_exit_codes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

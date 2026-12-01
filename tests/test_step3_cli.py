@@ -143,7 +143,7 @@ class Step3CliTests(unittest.TestCase):
                     EXIT_OK,
                 )
 
-                ev_json = Path(tmp) / "ev.json"
+                ev_json = Path(tmp) / "nested-capture" / "ev.json"
                 raw_path = ws / "screenshots" / "limits-raw.png"
                 cap_res = self._run_cli(
                     "capture", "live",
@@ -162,7 +162,7 @@ class Step3CliTests(unittest.TestCase):
                 raw_sha = sha256_file(raw_path)
 
                 marked_path = ws / "screenshots" / "limits-marked.png"
-                attached_json = Path(tmp) / "ev-attached.json"
+                attached_json = Path(tmp) / "nested-annotation" / "ev-attached.json"
                 img_res = self._run_cli(
                     "image", "annotate",
                     "--workspace", str(ws),
@@ -173,6 +173,8 @@ class Step3CliTests(unittest.TestCase):
                 self.assertEqual(img_res.returncode, EXIT_OK, msg=img_res.stderr)
                 self.assertEqual(sha256_file(raw_path), raw_sha)
                 attached = json.loads(attached_json.read_text(encoding="utf-8"))
+                from ops.state import list_evidences
+                self.assertEqual(list_evidences(ws), [attached])
                 self.assertEqual(len(attached["derived_images"]), 1)
                 self.assertEqual(attached["derived_images"][0]["parent_sha256"], raw_sha)
         finally:

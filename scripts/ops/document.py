@@ -11,10 +11,11 @@ from typing import Any
 
 from docx import Document
 from docx.enum.section import WD_ORIENT
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Cm, Inches, Pt, RGBColor
+from docx.shared import Cm, Inches, Length, Pt, RGBColor
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
@@ -84,8 +85,9 @@ def _parse_inline_tokens(children: list[Token] | None, images: list[dict[str, st
                 alt = "".join(c.content for c in child.children if c.type in ("text", "code_inline")).strip()
             if not src:
                 raise UnsupportedMarkdownError("Image markdown token is missing src path.")
-            images.append({"path": src, "caption": alt or Path(src).stem})
-            runs.append({"kind": "image", "path": src, "caption": alt or Path(src).stem})
+            image = {"kind": "image", "path": src, "caption": alt or Path(src).stem}
+            images.append(image)
+            runs.append(image)
         elif t == "html_inline":
             if not _is_claim_only_html(child.content):
                 raise UnsupportedMarkdownError(
@@ -133,38 +135,35 @@ def parse_constrained_markdown(markdown_text: str) -> dict[str, Any]:
                 blocks.append({"type": "paragraph", "runs": runs})
             idx += 3
         elif t in ("bullet_list_open", "ordered_list_open"):
-            ordered = t == "ordered_list_open"
-            close_type = "ordered_list_close" if ordered else "bullet_list_close"
-            items: list[list[dict[str, Any]]] = []
-            idx += 1
-            depth = 1
-            current_item: list[dict[str, Any]] = []
-            while idx < total and depth > 0:
+            paragraphs = []
+            lists: list[tuple[bool, int, int]] = []
+            item_started: list[bool] = []
+            while idx < total:
                 cur = tokens[idx]
-                if cur.type == t:
-                    depth += 1
-                elif cur.type == close_type:
-                    depth -= 1
-                elif cur.type == "list_item_open":
-                    current_item = []
-                elif cur.type == "list_item_close":
-                    items.append(current_item)
-                    current_item = []
-                elif cur.type == "inline":
-                    current_item.extend(_collect_inline(cur))
-                elif cur.type == "html_block":
-                    if not _is_claim_only_html(cur.content):
-                        raise UnsupportedMarkdownError(
-                            f"Unsupported raw HTML block inside list: {cur.content.strip()!r}"
-                        )
-                elif cur.type in ("paragraph_open", "paragraph_close"):
-                    pass
-                elif cur.type in ("fence", "code_block"):
-                    current_item.append({"kind": "text", "text": cur.content.strip(), "bold": False, "italic": False, "code": True})
-                else:
-                    raise UnsupportedMarkdownError(f"Unsupported token inside list: {cur.type!r}")
                 idx += 1
-            blocks.append({"type": "list", "ordered": ordered, "items": items})
+                if cur.type in ("bullet_list_open", "ordered_list_open"):
+                    start = cur.attrGet("start")
+                    lists.append((cur.type == "ordered_list_open", idx, int(str(start)) if start is not None else 1))
+                elif cur.type in ("ordered_list_close", "bullet_list_close"):
+                    lists.pop()
+                    if not lists:
+                        break
+                elif cur.type == "list_item_open":
+                    item_started.append(False)
+                elif cur.type == "list_item_close":
+                    item_started.pop()
+                elif cur.type in ("inline", "code_block", "fence"):
+                    runs = (_collect_inline(cur) if cur.type == "inline" else
+                            [{"kind": "text", "text": cur.content.rstrip("\n"), "code": True}])
+                    ordered, list_id, start_at = lists[-1]
+                    paragraphs.append({"ordered": ordered, "list_id": list_id, "start": start_at, "depth": len(lists),
+                                       "first": not item_started[-1], "runs": runs})
+                    item_started[-1] = True
+                elif cur.type in ("paragraph_open", "paragraph_close"):
+                    continue
+                elif cur.type != "html_block" or not _is_claim_only_html(cur.content):
+                    raise UnsupportedMarkdownError(f"Unsupported token inside list: {cur.type!r}")
+            blocks.append({"type": "list", "paragraphs": paragraphs})
         elif t == "table_open":
             headers: list[list[dict[str, Any]]] = []
             rows: list[list[list[dict[str, Any]]]] = []
@@ -242,21 +241,41 @@ def _resolve_image_in_workspace(workspace_dir: Path, md_file: Path, raw_src: str
     return candidate, rel
 
 
-def _add_runs(paragraph: Any, runs: list[dict[str, Any]]) -> None:
-    for item in runs:
-        if item["kind"] == "break":
-            paragraph.add_run().add_break()
-            continue
-        if item["kind"] != "text":
-            continue
-        run = paragraph.add_run(item["text"])
-        if item.get("bold"):
-            run.bold = True
-        if item.get("italic"):
-            run.italic = True
-        if item.get("code"):
-            run.font.name = "Courier New"
-            run.font.size = Pt(9.5)
+def _add_text_run(paragraph: Any, item: dict[str, Any], *, bold: bool = False) -> None:
+    if item["kind"] == "break":
+        paragraph.add_run().add_break()
+        return
+    run = paragraph.add_run(item["text"])
+    if bold or item.get("bold"):
+        run.bold = True
+    if item.get("italic"):
+        run.italic = True
+    if item.get("code"):
+        run.font.name = "Courier New"
+        run.font.size = Pt(9.5)
+
+
+def _ordered_numbering(doc: Any, start: int) -> int:
+    numbering = doc.part.numbering_part.element
+    definitions = numbering.xpath("./w:abstractNum[w:lvl[@w:ilvl='0']/w:numFmt[@w:val='decimal']]")
+    if definitions:
+        abstract_id = int(definitions[0].get(qn("w:abstractNumId")))
+    else:
+        existing = numbering.xpath("./w:abstractNum/@w:abstractNumId")
+        abstract_id = max(map(int, existing), default=-1) + 1
+        abstract = OxmlElement("w:abstractNum")
+        abstract.set(qn("w:abstractNumId"), str(abstract_id))
+        level = OxmlElement("w:lvl")
+        level.set(qn("w:ilvl"), "0")
+        for tag, value in (("w:start", "1"), ("w:numFmt", "decimal"), ("w:lvlText", "%1.")):
+            child = OxmlElement(tag)
+            child.set(qn("w:val"), value)
+            level.append(child)
+        abstract.append(level)
+        numbering.insert_element_before(abstract, "w:num")
+    instance = numbering.add_num(abstract_id)
+    instance.add_lvlOverride(ilvl=0).add_startOverride(start)
+    return instance.numId
 
 
 def _rgb(hex_value: str) -> RGBColor:
@@ -284,19 +303,21 @@ def _shade_cell(cell: Any, fill: str) -> None:
 
 
 def _replace_text_in_paragraph(paragraph: Any, replacements: dict[str, str]) -> None:
-    if not any(key in paragraph.text for key in replacements):
-        return
-    for run in paragraph.runs:
-        value = run.text
-        for key, replacement in replacements.items():
-            value = value.replace(key, replacement)
-        run.text = value
-    # Placeholders can span runs; collapse only when a token remains after run-wise replacement.
-    if any(key in paragraph.text for key in replacements):
-        value = paragraph.text
-        for key, replacement in replacements.items():
-            value = value.replace(key, replacement)
-        paragraph.clear().add_run(value)
+    # Edit text nodes only. A run may contain both text and a drawing or field.
+    nodes = paragraph._p.xpath(".//w:t")
+    text = "".join(node.text or "" for node in nodes)
+    matches = list(re.finditer("|".join(map(re.escape, replacements)), text))
+    for match in reversed(matches):
+        offset = 0
+        for node in nodes:
+            value = node.text or ""
+            end = offset + len(value)
+            if offset < match.end() and end > match.start():
+                prefix = value[:max(0, match.start() - offset)]
+                replacement = replacements[match.group()] if offset <= match.start() else ""
+                node.text = prefix + replacement + value[max(0, match.end() - offset):]
+                node.set(qn("xml:space"), "preserve")
+            offset = end
 
 
 def _replace_placeholders(doc: Any, replacements: dict[str, str]) -> None:
@@ -334,8 +355,15 @@ def _resolve_profile_template(workspace: Path, raw_path: str) -> Path:
 def _apply_profile(doc: Any, profile: dict[str, Any]) -> None:
     page = profile["page_setup"]
     typography = profile["typography"]
+    custom = profile["mode"] == "custom_template"
+    if custom:
+        for key, name in profile["style_mapping"].items():
+            if name not in doc.styles:
+                doc.styles.add_style(name, WD_STYLE_TYPE.TABLE if key == "table" else WD_STYLE_TYPE.PARAGRAPH)
     for section in doc.sections:
         section.orientation = WD_ORIENT.LANDSCAPE if page["orientation"] == "landscape" else WD_ORIENT.PORTRAIT
+        width: Length
+        height: Length
         if page["paper_size"] == "A4":
             width, height = Cm(21.0), Cm(29.7)
         else:
@@ -349,11 +377,20 @@ def _apply_profile(doc: Any, profile: dict[str, Any]) -> None:
         section.left_margin = Cm(margins["left"])
         section.right_margin = Cm(margins["right"])
         if page.get("header_text"):
-            section.header.paragraphs[0].text = page["header_text"]
+            header = section.header
+            if not custom:
+                header.paragraphs[0].text = page["header_text"]
+            elif page["header_text"] != "\n".join(p.text.strip() for p in header.paragraphs if p.text.strip()):
+                header.add_paragraph(page["header_text"])
         if page.get("show_page_numbers"):
-            footer = section.footer.paragraphs[0]
+            if custom:
+                fields = section.footer._element.xpath(".//w:fldSimple/@w:instr | .//w:instrText/text()")
+                if any(re.search(r"\bPAGE\b", instruction, re.I) for instruction in fields):
+                    continue
+            footer = section.footer.add_paragraph() if custom else section.footer.paragraphs[0]
             footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            footer.text = ""
+            if not custom:
+                footer.clear()
             run = footer.add_run()
             fld = OxmlElement("w:fldSimple")
             fld.set(qn("w:instr"), "PAGE")
@@ -533,8 +570,8 @@ def build_section_docx(
                     raise DocumentBuildError(
                         f"Referenced image {img_rel!r} SHA256 mismatch (disk tampered)."
                     )
-            verified_images[img["path"]] = (img_abs, width, height, actual_sha)
             img["resolved_rel"] = img_rel
+            verified_images[img_rel] = (img_abs, width, height, actual_sha)
 
         sources.append({"path": md_rel, "sha256": sha256_file(md_abs)})
         parsed_files.append((md_abs, parsed))
@@ -565,6 +602,13 @@ def build_section_docx(
     }
     _replace_placeholders(doc, replacements)
 
+    def add_heading(text: str, level: int):
+        if profile and profile["mode"] == "custom_template":
+            mapping = profile["style_mapping"]
+            style = mapping[f"h{level}"] if level else ("Title" if "Title" in doc.styles else mapping["body"])
+            return doc.add_paragraph(text, style=style)
+        return doc.add_heading(text, level=level)
+
     structure = profile["document_structure"] if profile is not None else {}
     preamble_elements: list[Any] = []
     if structure.get("include_cover"):
@@ -580,13 +624,13 @@ def build_section_docx(
         preamble_elements.append(cover_meta._p)
         page_break = doc.add_page_break()
         preamble_elements.append(page_break._p)
-    if structure.get("include_revision_table"):
-        is_audit = profile is not None and profile.get("preset_name") == "compliance-audit"
+    if profile is not None and structure.get("include_revision_table"):
+        is_audit = profile.get("preset_name") == "compliance-audit"
         if locale == "zh-CN":
             revision_title = "修订审批" if is_audit else "修订记录"
         else:
             revision_title = "Revision and Approval" if is_audit else "Revision History"
-        revision_heading = doc.add_heading(revision_title, level=1)
+        revision_heading = add_heading(revision_title, level=1)
         preamble_elements.append(revision_heading._p)
         revision = doc.add_table(rows=2, cols=4)
         preamble_elements.append(revision._tbl)
@@ -599,13 +643,13 @@ def build_section_docx(
             revision.cell(1, index).text = value
         _style_table(revision, profile["table_rules"])
     if structure.get("include_toc_placeholder"):
-        toc_heading = doc.add_heading("目录" if locale == "zh-CN" else "Table of Contents", level=1)
+        toc_heading = add_heading("目录" if locale == "zh-CN" else "Table of Contents", level=1)
         toc_placeholder = doc.add_paragraph("[目录将在 Word 中更新]" if locale == "zh-CN" else "[Update this table of contents in Word]")
         preamble_elements.extend((toc_heading._p, toc_placeholder._p))
     if preamble_elements:
         _move_elements_to_document_start(doc, preamble_elements)
 
-    title_p = doc.add_heading(section_title.strip(), level=0)
+    title_p = add_heading(section_title.strip(), level=0)
     title_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
 
     embedded_images: list[dict[str, str]] = []
@@ -613,66 +657,81 @@ def build_section_docx(
     figure_counter = 0
     heading_counters = [0, 0, 0, 0]
 
-    for md_abs, parsed in parsed_files:
+    figure_rules = profile["figure_rules"] if profile else {
+        "max_width_inches": MAX_IMAGE_WIDTH_INCHES, "alignment": "center",
+        "caption_position": "below", "caption_template": "Figure {n}: {caption}",
+    }
+
+    def render_mixed(container, runs, *, initial=None, indent=None, bold=False):
+        nonlocal figure_counter
+        first = initial
+
+        def paragraph():
+            nonlocal first
+            p = first if first is not None else container.add_paragraph()
+            first = None
+            if indent is not None:
+                p.paragraph_format.left_indent = indent
+            return p
+
+        current = None
+        for item in runs:
+            if item["kind"] != "image":
+                if current is None:
+                    current = paragraph()
+                _add_text_run(current, item, bold=bold)
+                continue
+            img_rel = item["resolved_rel"]
+            img_abs, width_px, _, digest = verified_images[img_rel]
+            figure_counter += 1
+            caption = figure_rules["caption_template"].format(n=figure_counter, caption=item["caption"])
+            above = figure_rules["caption_position"] == "above"
+            first_p, second_p = paragraph(), paragraph()
+            cap_p, pic_p = (first_p, second_p) if above else (second_p, first_p)
+            cap_p.alignment = pic_p.alignment = (
+                WD_ALIGN_PARAGRAPH.CENTER if figure_rules["alignment"] == "center" else WD_ALIGN_PARAGRAPH.LEFT
+            )
+            cap_run = cap_p.add_run(caption)
+            cap_run.italic = True
+            cap_run.font.size = Pt(9.5)
+            width_in = min(figure_rules["max_width_inches"], 6.5, max(1.0, width_px / 96.0))
+            pic_p.add_run().add_picture(str(img_abs), width=Inches(width_in))
+            if img_rel not in seen_embedded:
+                embedded_images.append({"path": img_rel, "sha256": digest})
+                seen_embedded.add(img_rel)
+            current = None
+
+    for _, parsed in parsed_files:
         for block in parsed["blocks"]:
             btype = block["type"]
             if btype == "heading":
                 level = block["level"]
                 if profile is not None:
-                    heading_text = _numbered_heading_text(
-                        _heading_plain_text(block["runs"]), level, heading_counters,
-                        profile["typography"]["heading_numbering"],
-                    )
+                    prefix = _numbered_heading_text("", level, heading_counters, profile["typography"]["heading_numbering"])
                     h = doc.add_paragraph(style=profile["style_mapping"][f"h{level}"])
-                    h.add_run(heading_text)
+                    if prefix:
+                        h.add_run(prefix)
                 else:
-                    h = doc.add_heading("", level=level)
-                    _add_runs(h, block["runs"])
+                    h = add_heading("", level=level)
+                render_mixed(doc, block["runs"], initial=h)
             elif btype == "paragraph":
-                text_buf: list[dict[str, Any]] = []
-                for item in block["runs"]:
-                    if item["kind"] == "image":
-                        if text_buf:
-                            p = doc.add_paragraph()
-                            _add_runs(p, text_buf)
-                            text_buf = []
-                        img_abs, width_px, _height_px, actual_sha = verified_images[item["path"]]
-                        img_rel = ensure_workspace_relative(ws, img_abs)
-                        configured_width = profile["figure_rules"]["max_width_inches"] if profile is not None else MAX_IMAGE_WIDTH_INCHES
-                        width_in = min(configured_width, 6.5, max(1.0, width_px / 96.0))
-                        pic_p = doc.add_paragraph()
-                        figure_counter += 1
-                        figure_rules = profile["figure_rules"] if profile is not None else {
-                            "alignment": "center", "caption_position": "below", "caption_template": "Figure {n}: {caption}"
-                        }
-                        alignment = WD_ALIGN_PARAGRAPH.CENTER if figure_rules["alignment"] == "center" else WD_ALIGN_PARAGRAPH.LEFT
-                        caption = figure_rules["caption_template"].format(n=figure_counter, caption=item["caption"])
-                        if figure_rules["caption_position"] == "above":
-                            cap_p = doc.add_paragraph(caption)
-                            cap_p.alignment = alignment
-                        pic_p.alignment = alignment
-                        pic_p.add_run().add_picture(str(img_abs), width=Inches(width_in))
-                        if figure_rules["caption_position"] == "below":
-                            cap_p = doc.add_paragraph(caption)
-                            cap_p.alignment = alignment
-                        cap_p.runs[0].italic = True
-                        cap_p.runs[0].font.size = Pt(9.5)
-                        if img_rel not in seen_embedded:
-                            seen_embedded.add(img_rel)
-                            embedded_images.append({"path": img_rel, "sha256": actual_sha})
-                    else:
-                        text_buf.append(item)
-                if text_buf:
-                    p = doc.add_paragraph()
-                    _add_runs(p, text_buf)
+                render_mixed(doc, block["runs"])
             elif btype == "list":
-                style = (
-                    profile["style_mapping"]["list_ordered" if block["ordered"] else "list_bullet"]
-                    if profile is not None else ("List Number" if block["ordered"] else "List Bullet")
-                )
-                for item_runs in block["items"]:
+                numbering_ids = {}
+                for item in block["paragraphs"]:
+                    style = None
+                    if item["first"]:
+                        style = (profile["style_mapping"]["list_ordered" if item["ordered"] else "list_bullet"]
+                                 if profile else ("List Number" if item["ordered"] else "List Bullet"))
                     p = doc.add_paragraph(style=style)
-                    _add_runs(p, item_runs)
+                    if item["first"] and item["ordered"]:
+                        list_id = item["list_id"]
+                        if list_id not in numbering_ids:
+                            numbering_ids[list_id] = _ordered_numbering(doc, item["start"])
+                        props = p._p.get_or_add_pPr().get_or_add_numPr()
+                        props.get_or_add_ilvl().val = 0
+                        props.get_or_add_numId().val = numbering_ids[list_id]
+                    render_mixed(doc, item["runs"], initial=p, indent=Inches(item["depth"] * 0.25))
             elif btype == "table":
                 col_count = max(
                     len(block["headers"]),
@@ -684,15 +743,13 @@ def build_section_docx(
                     if block["headers"]:
                         hdr_cells = table.add_row().cells
                         for c_idx, cell_runs in enumerate(block["headers"][:col_count]):
-                            p = hdr_cells[c_idx].paragraphs[0]
-                            _add_runs(p, cell_runs)
-                            for run in p.runs:
-                                run.bold = True
+                            cell = hdr_cells[c_idx]
+                            render_mixed(cell, cell_runs, initial=cell.paragraphs[0], bold=True)
                     for row in block["rows"]:
                         row_cells = table.add_row().cells
                         for c_idx, cell_runs in enumerate(row[:col_count]):
-                            p = row_cells[c_idx].paragraphs[0]
-                            _add_runs(p, cell_runs)
+                            cell = row_cells[c_idx]
+                            render_mixed(cell, cell_runs, initial=cell.paragraphs[0])
                     if profile is not None:
                         _style_table(table, profile["table_rules"])
             elif btype == "code":
@@ -705,9 +762,9 @@ def build_section_docx(
                 for q_runs in block["paragraphs"]:
                     p = doc.add_paragraph()
                     p.paragraph_format.left_indent = Inches(0.35)
-                    prefix = p.add_run("Note: ")
-                    prefix.bold = True
-                    _add_runs(p, q_runs)
+                    note_label = p.add_run("Note: ")
+                    note_label.bold = True
+                    render_mixed(doc, q_runs, initial=p, indent=Inches(0.35))
             elif btype == "hr":
                 p = doc.add_paragraph("─" * 48)
                 p.runs[0].font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
@@ -717,7 +774,7 @@ def build_section_docx(
     if gaps and (include_gaps_appendix is True or (
         include_gaps_appendix is None and template_includes_gaps
     )):
-        doc.add_heading(
+        add_heading(
             "已知范围缺口与未验证操作"
             if locale == "zh-CN"
             else "Known Scope Gaps & Unverified Operations",

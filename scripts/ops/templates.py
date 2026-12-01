@@ -19,6 +19,7 @@ from xml.etree import ElementTree
 from docx import Document
 from docx.enum.section import WD_ORIENT
 from docx.oxml.ns import qn
+from docx.shared import Length
 
 from ops import CONTRACT_VERSION, EXIT_CONTRACT
 from ops.contracts import REPO_ROOT, validate_document
@@ -44,7 +45,7 @@ def resolve_default_templates_dir() -> Path | None:
     for candidate in (
         REPO_ROOT / "templates",
         Path(sys.prefix) / "share/manual-ops/templates",
-        Path(site.USER_BASE) / "share/manual-ops/templates",
+        Path(site.getuserbase()) / "share/manual-ops/templates",
     ):
         if candidate.is_dir():
             return candidate
@@ -196,29 +197,39 @@ def _detect_locale(doc: Any) -> str:
     return "zh-CN" if ratio >= 0.15 else "en-US"
 
 
-def _style_font(style: Any) -> tuple[str | None, str | None, float | None, float | None, str | None]:
+def _style_font(style: Any, default_size: float, warnings: list[str]) -> tuple[str | None, str | None, float | None, float | None, str | None]:
+    if style is None:
+        return None, None, None, None, None
     latin = style.font.name
     rpr = style.element.get_or_add_rPr()
     fonts = rpr.rFonts
     east_asia = fonts.get(qn("w:eastAsia")) if fonts is not None else None
     size = style.font.size.pt if style.font.size is not None else None
     spacing = style.paragraph_format.line_spacing
-    line_spacing = float(spacing) if isinstance(spacing, (int, float)) else None
+    if isinstance(spacing, Length):
+        line_spacing = round(max(1.0, min(2.5, spacing.pt / (size or default_size))), 2)
+        warnings.append(f"Converted fixed line spacing of {spacing.pt:g} pt in {style.name} to {line_spacing:g} times font size.")
+    else:
+        line_spacing = float(spacing) if isinstance(spacing, (int, float)) else None
     color = style.font.color.rgb
     return latin, east_asia, size, line_spacing, f"#{color}" if color is not None else None
 
 
-def _page_profile(doc: Any, xml_text: str) -> dict[str, Any]:
+def _page_profile(doc: Any, xml_text: str, defaults: dict[str, Any]) -> dict[str, Any]:
     section = doc.sections[0]
-    width_cm = section.page_width.cm
-    height_cm = section.page_height.cm
+    default_width, default_height = (21, 29.7) if defaults["paper_size"] == "A4" else (21.59, 27.94)
+    if section.orientation == WD_ORIENT.LANDSCAPE:
+        default_width, default_height = default_height, default_width
+    width_cm = section.page_width.cm if section.page_width is not None else default_width
+    height_cm = section.page_height.cm if section.page_height is not None else default_height
     short, long = sorted((width_cm, height_cm))
     paper = "A4" if abs(short - 21.0) + abs(long - 29.7) <= abs(short - 21.59) + abs(long - 27.94) else "Letter"
     header = "\n".join(p.text.strip() for p in section.header.paragraphs if p.text.strip()) or None
     return {
         "paper_size": paper,
         "orientation": "landscape" if section.orientation == WD_ORIENT.LANDSCAPE or width_cm > height_cm else "portrait",
-        "margins_cm": {name: round(getattr(section, f"{name}_margin").cm, 2) for name in ("top", "bottom", "left", "right")},
+        "margins_cm": {name: round(margin.cm, 2) if (margin := getattr(section, f"{name}_margin")) is not None else default
+                       for name, default in defaults["margins_cm"].items()},
         "header_text": header,
         "show_page_numbers": bool(re.search(r"(?:PAGE|NUMPAGES)", xml_text)),
     }
@@ -310,12 +321,17 @@ def _warnings(xml_text: str) -> list[str]:
 def _extracted_profile(doc: Any, source: Path, *, locale: str, profile_id: str, copied_path: Path, workspace: Path) -> dict[str, Any]:
     xml_text = _xml_payload(source)
     profile = _default_profile(profile_id=profile_id, locale=locale, mode="reference_extracted", preset_name=None)
-    normal = doc.styles["Normal"]
-    heading = doc.styles["Heading 1"]
-    latin, cjk, size, spacing, _ = _style_font(normal)
-    heading_latin, heading_cjk, _, _, heading_color = _style_font(heading)
+    warnings = _warnings(xml_text)
+    styles = {style.name: style for style in doc.styles if style.type == 1}
+    normal = styles.get("Normal", next(iter(styles.values()), None))
+    heading = styles.get("Heading 1", normal)
+    default_size = profile["typography"]["body_size_pt"]
+    latin, cjk, size, spacing, body_color = _style_font(normal, default_size, warnings)
+    heading_latin, heading_cjk, heading_color = latin, cjk, body_color
+    if heading is not normal:
+        heading_latin, heading_cjk, _, _, heading_color = _style_font(heading, default_size, warnings)
     fill, text_color = _table_profile(doc)
-    profile["page_setup"] = _page_profile(doc, xml_text)
+    profile["page_setup"] = _page_profile(doc, xml_text, profile["page_setup"])
     profile["typography"].update({
         "latin_font": latin or heading_latin or profile["typography"]["latin_font"],
         "cjk_font": cjk or heading_cjk or profile["typography"]["cjk_font"],
@@ -327,7 +343,7 @@ def _extracted_profile(doc: Any, source: Path, *, locale: str, profile_id: str, 
     profile["document_structure"]["required_feature_subsections"] = _frequent_subsections(doc)
     profile["figure_rules"]["caption_template"] = _caption_template(doc, locale)
     profile["table_rules"].update({"header_fill_hex": fill, "header_text_hex": text_color})
-    profile["source_metadata"] = {"source_path": _relative_posix(copied_path, workspace), "source_sha256": _sha256_file(source), "untrusted_reference_data": True, "extraction_warnings": _warnings(xml_text)}
+    profile["source_metadata"] = {"source_path": _relative_posix(copied_path, workspace), "source_sha256": _sha256_file(source), "untrusted_reference_data": True, "extraction_warnings": warnings}
     return profile
 
 
@@ -372,7 +388,7 @@ def _custom_style_mapping(doc: Any) -> tuple[dict[str, str], list[str]]:
     all_table_styles = {style.name for style in doc.styles if style.type == 3}
     used_or_available = paragraph_styles | all_paragraph_styles
     warnings: list[str] = []
-    fallback_body = "Normal" if "Normal" in used_or_available else sorted(used_or_available)[0]
+    fallback_body = "Normal" if "Normal" in used_or_available else min(used_or_available, default="Normal")
 
     def choose(expected: str, fallback: str) -> str:
         if expected in used_or_available:
@@ -380,7 +396,10 @@ def _custom_style_mapping(doc: Any) -> tuple[dict[str, str], list[str]]:
         warnings.append(f"Expected style {expected!r} was not available; using {fallback!r}.")
         return fallback
 
-    table_fallback = "Table Grid" if "Table Grid" in table_styles | all_table_styles else sorted(table_styles | all_table_styles)[0]
+    available_tables = table_styles | all_table_styles
+    table_fallback = "Table Grid" if "Table Grid" in available_tables else min(available_tables, default="Table Grid")
+    if not available_tables:
+        warnings.append("No table style was available; tables will use a default Table Grid style.")
     mapping = {
         "h1": choose("Heading 1", fallback_body), "h2": choose("Heading 2", fallback_body),
         "h3": choose("Heading 3", fallback_body), "h4": choose("Heading 4", fallback_body),
