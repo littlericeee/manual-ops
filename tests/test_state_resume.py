@@ -1,23 +1,24 @@
 """SQLite persistence, crash recovery, and derived-view integrity."""
 
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
 from unittest.mock import patch
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import state
-from ops.policy import evaluate_action
+from manual_ops_core import state
+from manual_ops_core.policy import evaluate_action
+
 try:
     from tests.test_contracts import make_evidence, make_operation, make_scope
 except ImportError:
@@ -455,14 +456,16 @@ class StateTests(unittest.TestCase):
             flushed.append(descriptor)
             real_fsync(descriptor)
 
-        with patch("ops.state.os.replace", side_effect=replace), patch("ops.state.os.fsync", side_effect=fsync):
+        with patch("manual_ops_core.state.os.replace", side_effect=replace), patch("manual_ops_core.state.os.fsync", side_effect=fsync):
             paths = state.export_readable_views(self.workspace)
         self.assertEqual(set(replacements), {"progress-summary.md", "pages-snapshot.json"})
         self.assertEqual(paths, (self.workspace / "progress-summary.md", self.workspace / "pages-snapshot.json"))
         original = {path: path.read_bytes() for path in paths}
-        with patch("ops.state.os.replace", side_effect=OSError("simulated interruption")):
-            with self.assertRaises(OSError):
-                state.export_readable_views(self.workspace)
+        with (
+            patch("manual_ops_core.state.os.replace", side_effect=OSError("simulated interruption")),
+            self.assertRaises(OSError),
+        ):
+            state.export_readable_views(self.workspace)
         for path in paths:
             self.assertEqual(path.read_bytes(), original[path])
         self.assertEqual(list(self.workspace.glob("*.tmp")), [])
@@ -497,9 +500,8 @@ class StateTests(unittest.TestCase):
                 raise OSError("simulated interruption between view replacements")
             real_replace(source, destination)
 
-        with patch("ops.state.os.replace", side_effect=interrupt_snapshot):
-            with self.assertRaises(OSError):
-                self.operation()
+        with patch("manual_ops_core.state.os.replace", side_effect=interrupt_snapshot), self.assertRaises(OSError):
+            self.operation()
         self.assertEqual(self.snapshot(), original)
         self.assertEqual(state.compute_coverage(self.workspace)["total_operations"], 1)
         self.assertEqual(state.list_audit_events(self.workspace)[-1]["event_type"], "operation_upserted")

@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
 import errno
 import hashlib
 import math
 import os
-from pathlib import Path
 import tempfile
+from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter
 
-from ops import EXIT_INTEGRITY, workspace_lock
-from ops.contracts import (
+from manual_ops_core import EXIT_INTEGRITY, workspace_lock
+from manual_ops_core.contracts import (
     MAX_ANNOTATIONS_PER_IMAGE,
     MAX_SINGLE_ANNOTATION_RATIO,
     MAX_TOTAL_ANNOTATION_RATIO,

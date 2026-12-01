@@ -1,9 +1,9 @@
 """Shared constants and exit codes for manual-ops CLI."""
 
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import wraps
-import sys
 from pathlib import Path
 from typing import TypeVar, cast
 

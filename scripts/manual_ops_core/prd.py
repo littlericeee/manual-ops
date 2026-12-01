@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from docx import Document
@@ -16,8 +16,8 @@ from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-from ops import CONTRACT_VERSION, EXIT_CONTRACT, workspace_locked
-from ops.contracts import validate_document
+from manual_ops_core import CONTRACT_VERSION, EXIT_CONTRACT, workspace_locked
+from manual_ops_core.contracts import validate_document
 
 MODULE_ID_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
 PRD_ID_RE = re.compile(r"^PRD-([0-9]{6,})$")
@@ -33,7 +33,7 @@ class PrdError(Exception):
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _sha256_file(path: Path) -> str:
@@ -184,7 +184,7 @@ def _index_markdown_sections(markdown_text: str) -> list[dict[str, Any]]:
     in_fence = False
     for line in markdown_text.splitlines(keepends=True):
         stripped = line.lstrip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
+        if stripped.startswith(("```", "~~~")):
             in_fence = not in_fence
         elif not in_fence:
             match = HEADING_RE.match(line.rstrip("\n"))
@@ -374,9 +374,8 @@ def read_prd_section(
         start = int(sec["char_offset"])
         length = int(sec["char_length"])
         sec_text = full_text[start : start + length]
-        if needle is not None:
-            if needle not in sec["heading"].lower() and needle not in sec_text.lower():
-                continue
+        if needle is not None and needle not in sec["heading"].lower() and needle not in sec_text.lower():
+            continue
         total_matches += 1
         if remaining <= 0:
             budget_exhausted = True

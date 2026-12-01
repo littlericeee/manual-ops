@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
-from pathlib import Path
 import sys
 import tempfile
 import unittest
 import zipfile
+from pathlib import Path
 
 from docx import Document
 from docx.enum.section import WD_ORIENT
@@ -14,14 +14,13 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops.contracts import validate_document  # noqa: E402
-from ops.templates import (  # noqa: E402
+from manual_ops_core.contracts import validate_document
+from manual_ops_core.templates import (
     BUILTIN_PRESETS,
     extract_reference_profile,
     get_builtin_profile,

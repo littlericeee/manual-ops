@@ -5,20 +5,24 @@ Readable files are individually atomic projections, never the authority; a faile
 export does not undo an already committed mutation. Recovery rebuilds both files.
 """
 
-from contextlib import closing, contextmanager
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import tempfile
-from typing import Any, Iterator
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
-from ops.contracts import (
-    ValidationErrorItem, WRITE_ACTIONS, validate_cross_references, validate_document,
+from manual_ops_core.contracts import (
+    WRITE_ACTIONS,
+    ValidationErrorItem,
+    validate_cross_references,
+    validate_document,
 )
-from ops.policy import PolicyDecision, evaluate_action
+from manual_ops_core.policy import PolicyDecision, evaluate_action
 
 
 class StateError(Exception):
@@ -46,23 +50,23 @@ _ID_FORMATS = {
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS id_sequences (kind TEXT PRIMARY KEY, value INTEGER NOT NULL CHECK(value >= 0))",
-    "CREATE TABLE IF NOT EXISTS scopes (scope_id TEXT NOT NULL, scope_version INTEGER NOT NULL, "
-    "document TEXT NOT NULL, PRIMARY KEY(scope_id, scope_version))",
-    "CREATE TABLE IF NOT EXISTS operations (operation_id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, "
+    ("CREATE TABLE IF NOT EXISTS scopes (scope_id TEXT NOT NULL, scope_version INTEGER NOT NULL, "
+    "document TEXT NOT NULL, PRIMARY KEY(scope_id, scope_version))"),
+    ("CREATE TABLE IF NOT EXISTS operations (operation_id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, "
     "scope_version INTEGER NOT NULL, module_id TEXT NOT NULL, task_status TEXT NOT NULL, document TEXT NOT NULL, "
-    "FOREIGN KEY(scope_id, scope_version) REFERENCES scopes(scope_id, scope_version))",
-    "CREATE UNIQUE INDEX IF NOT EXISTS one_active_operation ON operations(task_status) "
-    "WHERE task_status = 'in_progress'",
+    "FOREIGN KEY(scope_id, scope_version) REFERENCES scopes(scope_id, scope_version))"),
+    ("CREATE UNIQUE INDEX IF NOT EXISTS one_active_operation ON operations(task_status) "
+    "WHERE task_status = 'in_progress'"),
     "CREATE TABLE IF NOT EXISTS evidences (evidence_id TEXT PRIMARY KEY, document TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS qa_records (qa_id TEXT PRIMARY KEY, document TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS releases (release_id TEXT PRIMARY KEY, document TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS audit_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, "
-    "timestamp TEXT NOT NULL, event_type TEXT NOT NULL, entity_id TEXT NOT NULL, payload TEXT NOT NULL)",
+    ("CREATE TABLE IF NOT EXISTS audit_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+    "timestamp TEXT NOT NULL, event_type TEXT NOT NULL, entity_id TEXT NOT NULL, payload TEXT NOT NULL)"),
 )
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _json(data: Any) -> str:
@@ -526,11 +530,11 @@ def recover_workspace(workspace_dir: Path) -> dict[str, Any]:
         }
         orphans = []
         for path in sorted((workspace_dir / "screenshots").rglob("*")):
-            if path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg"}:
-                if path.resolve() not in registered_paths:
-                    with path.open("rb") as stream:
-                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                    orphans.append({"path": path.relative_to(workspace_dir).as_posix(), "sha256": digest})
+            if (path.is_file() and path.suffix.lower() in {".png", ".jpg", ".jpeg"}
+                    and path.resolve() not in registered_paths):
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                orphans.append({"path": path.relative_to(workspace_dir).as_posix(), "sha256": digest})
         report = {
             "active_scope": scope,
             "unfinished_operations": [op for op in operations if op["task_status"] not in {"completed", "not_applicable"}],

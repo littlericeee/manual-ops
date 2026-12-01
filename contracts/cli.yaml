@@ -145,7 +145,7 @@ commands:
     summary: Capture same-session Playwright viewport screenshots (scale="css") and stable DOM bounding boxes (--selector takes SELECTOR LABEL).
     subcommands:
       live:
-        args: [--workspace, --url, --output-raw, --selector, --selectors-json, --evidence-id, --capture-id, --session-id, --page-id, --operation-id, --evidence-type, --supports-claim, --viewport-width, --viewport-height, --device-scale-factor, --profile-dir, --headed, --channel, --click, --scroll-to, --full-page, --action-category, --requires-write, --register, --out-json]
+        args: [--workspace, --url, --output-raw, --selector, --selectors-json, --evidence-id, --capture-id, --session-id, --page-id, --operation-id, --evidence-type, --supports-claim, --viewport-width, --viewport-height, --device-scale-factor, --profile-dir, --headed, --channel, --click, --allow-readonly-post-pattern, --scroll-to, --full-page, --action-category, --requires-write, --register, --out-json]
       login:
         args: [--profile-dir, --url, --channel, --viewport-width, --viewport-height]
 

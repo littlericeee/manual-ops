@@ -1,22 +1,21 @@
 from __future__ import annotations
 
-from pathlib import Path
+import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from docx import Document
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-import sys
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops.sanitize import scan_directory, scan_directory_detailed  # noqa: E402
+from manual_ops_core.sanitize import scan_directory, scan_directory_detailed
 
 
 class BinarySanitizationTests(unittest.TestCase):
@@ -62,7 +61,7 @@ class BinarySanitizationTests(unittest.TestCase):
     def test_pdf_requires_manual_review_without_pymupdf(self) -> None:
         (self.root / "manual.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
 
-        with patch("ops.sanitize.importlib.util.find_spec", return_value=None):
+        with patch("manual_ops_core.sanitize.importlib.util.find_spec", return_value=None):
             result = scan_directory_detailed(self.root)
 
         self.assertEqual(result["findings"], [])

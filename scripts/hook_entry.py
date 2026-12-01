@@ -5,15 +5,17 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
-from typing import Any, Sequence
+from collections.abc import Sequence
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops.hooks import normalize_event, resolve_workspace, run_hook  # noqa: E402
+from manual_ops_core.hooks import normalize_event, resolve_workspace, run_hook
 
 
 def _read_payload() -> dict[str, Any]:
@@ -28,11 +30,9 @@ def _read_payload() -> dict[str, Any]:
 def _refresh_views(workspace: Path | None) -> None:
     if workspace is None:
         return
-    try:
-        from ops.state import export_readable_views
+    with suppress(Exception):  # Optional view refresh must not interrupt a host lifecycle event.
+        from manual_ops_core.state import export_readable_views
         export_readable_views(workspace)
-    except Exception:
-        return
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -40,7 +40,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("event")
     parser.add_argument("--workspace", default=None)
     args = parser.parse_args(argv)
-    try:
+    with suppress(Exception):  # Lifecycle hooks fail open even if a callback or dependency fails.
         payload = _read_payload()
         event = normalize_event(args.event)
         explicit = Path(args.workspace) if args.workspace else None
@@ -50,8 +50,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         output = run_hook(event, workspace=workspace, payload=payload)
         if output:
             print(output)
-    except Exception:
-        return 0
     return 0
 
 

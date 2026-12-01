@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import copy
-from pathlib import Path
 import sys
 import unittest
+from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops.contracts import extract_markdown_claims, validate_cross_references, validate_document
-
+from manual_ops_core.contracts import extract_markdown_claims, validate_cross_references, validate_document
 
 SHA_A = "a" * 64
 SHA_B = "b" * 64

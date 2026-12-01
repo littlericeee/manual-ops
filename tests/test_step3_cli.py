@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 from PIL import Image
 
@@ -18,10 +18,12 @@ for import_dir in (SCRIPTS_DIR, REPO_ROOT):
     if str(import_dir) not in sys.path:
         sys.path.insert(0, str(import_dir))
 
+from manual_ops_core import EXIT_CONTRACT, EXIT_INTEGRITY, EXIT_OK, EXIT_POLICY
+from manual_ops_core.capture import has_playwright
+from manual_ops_core.images import sha256_file
+
 from examples.demo.app import create_server
-from ops import EXIT_INTEGRITY, EXIT_OK, EXIT_POLICY
-from ops.capture import has_playwright
-from ops.images import sha256_file
+
 try:
     from tests.test_contracts import make_scope
 except ImportError:
@@ -30,7 +32,7 @@ except ImportError:
 
 CLI_PATH = REPO_ROOT / "scripts" / "manual_ops.py"
 
-from manual_ops import build_parser  # noqa: E402
+from manual_ops import build_parser
 
 
 class Step3CliTests(unittest.TestCase):
@@ -113,11 +115,13 @@ class Step3CliTests(unittest.TestCase):
             "--output-raw", "/tmp/ws/raw.png", "--selector", "#field", "Field",
             "--page-id", "PG-000001", "--operation-id", "OP-000001",
             "--headed", "--channel", "chrome", "--scroll-to", "#field", "--full-page",
+            "--allow-readonly-post-pattern", "/graphql$", "--allow-readonly-post-pattern", "/heartbeat$",
         ])
         self.assertTrue(live.headed)
         self.assertEqual(live.channel, "chrome")
         self.assertEqual(live.scroll_to, "#field")
         self.assertTrue(live.full_page)
+        self.assertEqual(live.allow_readonly_post_patterns, ["/graphql$", "/heartbeat$"])
 
         login = parser.parse_args([
             "capture", "login", "--profile-dir", "/tmp/profile",
@@ -126,6 +130,19 @@ class Step3CliTests(unittest.TestCase):
         self.assertEqual(login.viewport_width, 1280)
         self.assertEqual(login.viewport_height, 720)
         self.assertEqual(login.channel, "msedge")
+
+    def test_invalid_readonly_post_pattern_returns_contract_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "raw.png"
+            result = self._run_cli(
+                "capture", "live", "--workspace", tmp, "--url", "https://example.test", "--output-raw", str(output),
+                "--selector", "#field", "Field", "--evidence-id", "EV-000001", "--capture-id", "CAP-000001",
+                "--page-id", "PG-000001", "--operation-id", "OP-000001",
+                "--allow-readonly-post-pattern", "/graphql$", "--allow-readonly-post-pattern", "[",
+            )
+            self.assertEqual(result.returncode, EXIT_CONTRACT, result.stderr)
+            self.assertIn("Invalid --allow-readonly-post-pattern", result.stderr)
+            self.assertFalse(output.exists())
 
     @unittest.skipUnless(has_playwright(), "playwright not installed")
     def test_capture_and_image_cli_end_to_end_with_live_demo(self) -> None:
@@ -173,7 +190,7 @@ class Step3CliTests(unittest.TestCase):
                 self.assertEqual(img_res.returncode, EXIT_OK, msg=img_res.stderr)
                 self.assertEqual(sha256_file(raw_path), raw_sha)
                 attached = json.loads(attached_json.read_text(encoding="utf-8"))
-                from ops.state import list_evidences
+                from manual_ops_core.state import list_evidences
                 self.assertEqual(list_evidences(ws), [attached])
                 self.assertEqual(len(attached["derived_images"]), 1)
                 self.assertEqual(attached["derived_images"][0]["parent_sha256"], raw_sha)

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from docx import Document
 from docx.oxml.ns import qn
@@ -14,15 +14,16 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import EXIT_CONTRACT, EXIT_INTEGRITY  # noqa: E402
-from ops.document import (  # noqa: E402
+from manual_ops_core import EXIT_CONTRACT, EXIT_INTEGRITY
+from manual_ops_core.document import (
     DocumentBuildError,
     UnsupportedMarkdownError,
     build_section_docx,
     parse_constrained_markdown,
 )
-from ops.images import sha256_file  # noqa: E402
-from ops.templates import extract_reference_profile, get_builtin_profile, inspect_custom_template  # noqa: E402
+from manual_ops_core.images import sha256_file
+from manual_ops_core.templates import extract_reference_profile, get_builtin_profile, inspect_custom_template
+
 try:
     from tests.test_contracts import make_evidence
 except ImportError:
@@ -133,6 +134,26 @@ class DocumentBuilderTests(unittest.TestCase):
         )
         compliance_text = "\n".join(p.text for p in Document(compliance_output).paragraphs)
         self.assertIn("Known Scope Gaps & Unverified Operations", compliance_text)
+
+    def test_blockquote_revision_and_gap_labels_follow_locale(self) -> None:
+        markdown = self.ws / "note.md"
+        markdown.write_text("> Example\n", encoding="utf-8")
+        for locale, quote, revision, headers in (
+            ("zh-CN", "说明：Example", "初始版本", ["操作 ID", "缺口说明"]),
+            ("en-US", "Note: Example", "Initial release", ["Operation ID", "Gap Description"]),
+        ):
+            with self.subTest(locale=locale):
+                output = self.ws / f"note-{locale}.docx"
+                build_section_docx(
+                    self.ws, section_title="Example", markdown_files=[markdown], output_docx_path=output,
+                    template_preset="compliance-audit", locale=locale,
+                    explicit_gaps=[{"operation_id": "OP-000009", "gap": "Example gap"}],
+                )
+                doc = Document(output)
+                self.assertIn(quote, [p.text for p in doc.paragraphs])
+                revision_table, gap_table = doc.tables
+                self.assertEqual(revision_table.cell(1, 3).text, revision)
+                self.assertEqual([cell.text for cell in gap_table.rows[0].cells], headers)
 
     def test_incremental_section_rebuild_preserves_previous_docx(self) -> None:
         md1 = self.ws / "manuals" / "01-limits.md"

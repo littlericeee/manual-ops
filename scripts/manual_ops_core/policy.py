@@ -3,8 +3,8 @@
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from ops import EXIT_OK, EXIT_POLICY
-from ops.contracts import WRITE_ACTIONS
+from manual_ops_core import EXIT_OK, EXIT_POLICY
+from manual_ops_core.contracts import WRITE_ACTIONS
 
 
 @dataclass(frozen=True)

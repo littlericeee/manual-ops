@@ -3,22 +3,23 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from docx import Document
+from manual_ops_core.state import register_evidence
 from PIL import Image
-from ops.state import register_evidence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_OK  # noqa: E402
+from manual_ops_core import EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_OK
+
 try:
     from tests.test_contracts import make_evidence, make_scope
 except ImportError:
@@ -175,7 +176,7 @@ class Step45CliTests(unittest.TestCase):
         self._run_ok("init", str(self.ws))
         image = self.ws / "image.png"
         Image.new("RGB", (100, 100), "blue").save(image)
-        from ops.images import sha256_file
+        from manual_ops_core.images import sha256_file
         evidence = make_evidence(raw_image={"path": "image.png", "sha256": sha256_file(image),
                                             "width": 100, "height": 100}, derived_images=[])
         register_evidence(self.ws, evidence)

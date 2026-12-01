@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
-
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOOK_ENTRY = REPO_ROOT / "scripts" / "hook_entry.py"
@@ -23,7 +22,7 @@ class HookTests(unittest.TestCase):
         workspace = root / "workspace"
         workspace.mkdir()
         (workspace / "progress-summary.md").write_text(
-            "# Progress\n\npending_operations: %d\nin_progress_operations: 0\n" % pending,
+            f"# Progress\n\npending_operations: {pending}\nin_progress_operations: 0\n",
             encoding="utf-8",
         )
         with sqlite3.connect(workspace / "state.sqlite") as db:

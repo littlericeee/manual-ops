@@ -1,16 +1,17 @@
 """Deterministic authorization decisions without target-system access."""
 
-from dataclasses import FrozenInstanceError
-from pathlib import Path
 import sys
 import unittest
+from dataclasses import FrozenInstanceError
+from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import EXIT_OK, EXIT_POLICY
-from ops.policy import evaluate_action
+from manual_ops_core import EXIT_OK, EXIT_POLICY
+from manual_ops_core.policy import evaluate_action
+
 try:
     from tests.test_contracts import make_scope
 except ImportError:

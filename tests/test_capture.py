@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 import copy
 import errno
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
-from types import ModuleType, SimpleNamespace
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 from PIL import Image
@@ -23,9 +23,8 @@ for import_dir in (SCRIPTS_DIR, REPO_ROOT):
     if str(import_dir) not in sys.path:
         sys.path.insert(0, str(import_dir))
 
-from examples.demo.app import create_server
-from ops import EXIT_CAPABILITY, EXIT_INTEGRITY, EXIT_POLICY
-from ops.capture import (
+from manual_ops_core import EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_INTEGRITY, EXIT_POLICY
+from manual_ops_core.capture import (
     CaptureError,
     CapturePolicyError,
     MissingCapabilityError,
@@ -34,8 +33,11 @@ from ops.capture import (
     has_playwright,
     open_manual_login_session,
 )
-from ops.contracts import validate_document
-from ops.images import attach_derived_image, process_image_pipeline
+from manual_ops_core.contracts import validate_document
+from manual_ops_core.images import attach_derived_image, process_image_pipeline
+
+from examples.demo.app import create_server
+
 try:
     from tests.test_contracts import make_scope
 except ImportError:
@@ -177,10 +179,11 @@ class CaptureTests(unittest.TestCase):
         module = ModuleType("playwright.sync_api")
         module.sync_playwright = lambda: manager
 
-        def request(method):
+        def request(method, url="https://example.test/"):
             handler = context.route.call_args.args[1]
             route = Mock()
             route.request.method = method
+            route.request.url = url
             handler(route)
             return route
 
@@ -190,14 +193,82 @@ class CaptureTests(unittest.TestCase):
         locator.click = Mock(side_effect=lambda: click(request) if click else None)
         args = {**IDS, "url": "https://example.test", "output_raw_path": self.output,
                 "selectors": SELECTORS[:1], **overrides}
-        with patch("ops.capture.has_playwright", return_value=True), patch.dict(sys.modules, {"playwright.sync_api": module}):
+        with patch("manual_ops_core.capture.has_playwright", return_value=True), patch.dict(sys.modules, {"playwright.sync_api": module}):
             return capture_live_url(self.workspace, **args)
 
     def test_navigation_without_scope_blocks_mutating_requests_before_capture(self):
         requests = []
-        with self.assertRaisesRegex(CapturePolicyError, "POST"):
+        with self.assertRaisesRegex(CapturePolicyError, "POST during page_load"):
             self._run_browser(navigate=lambda send: requests.append(send("POST")))
         requests[0].abort.assert_called_once()
+        self.assertFalse(self.output.exists())
+
+    def test_supplied_page_allows_only_matching_readonly_posts(self):
+        patterns = (r"/heartbeat$", r"/graphql$")
+        for method, path, allowed in (
+            ("POST", "/graphql", True), ("POST", "/heartbeat", True), ("GET", "/items", True),
+            ("POST", "/items", False), ("DELETE", "/graphql", False), ("PATCH", "/graphql", False),
+            ("PUT", "/graphql", False), ("TRACE", "/graphql", False),
+        ):
+            with self.subTest(method=method, path=path):
+                self._assert_page_request(method, path, allowed, patterns)
+
+    def _assert_page_request(self, method, path, allowed, patterns):
+        context = self.page.context = Mock()
+        route = Mock(request=SimpleNamespace(method=method, url=f"https://example.test{path}"))
+        self.page.goto = Mock(side_effect=lambda *args, **kwargs: context.route.call_args.args[1](route))
+        output = self.workspace / f"{method}-{path[1:]}.png"
+        args = {"url": "https://example.test", "output_raw_path": output, "allow_readonly_post_patterns": patterns}
+        if allowed:
+            self.capture(**args)
+            route.continue_.assert_called_once()
+            route.abort.assert_not_called()
+        else:
+            with self.assertRaisesRegex(CapturePolicyError, f"{method} during page_load"):
+                self.capture(**args)
+            route.abort.assert_called_once()
+            route.continue_.assert_not_called()
+        self.assertEqual(output.exists(), allowed)
+
+    def test_live_readonly_posts_observe_click_phase(self):
+        routed = []
+
+        def navigate(send):
+            routed.append(send("POST", "https://example.test/graphql"))
+
+        def click(send):
+            routed.append(send("POST", "https://example.test/heartbeat"))
+            routed.append(send("DELETE", "https://example.test/graphql"))
+            raise RuntimeError("Request aborted")
+
+        with self.assertRaisesRegex(CapturePolicyError, "DELETE after post_click") as caught:
+            self._run_browser(navigate=navigate, click=click, scope=make_scope(),
+                              click_selectors=[SELECTORS[0]["selector"]],
+                              allow_readonly_post_patterns=[r"/graphql$", r"/heartbeat$"])
+        self.assertIn("after post_click", caught.exception.decision.reason)
+        self.assertIn("may already", str(caught.exception))
+        routed[0].continue_.assert_called_once()
+        routed[1].continue_.assert_called_once()
+        routed[2].abort.assert_called_once()
+        self.assertFalse(self.output.exists())
+
+    def test_empty_patterns_block_posts_and_invalid_patterns_fail_preflight(self):
+        for patterns in (None, [], [""]):
+            with self.subTest(patterns=patterns), self.assertRaisesRegex(CapturePolicyError, "POST during page_load"):
+                self._run_browser(navigate=lambda send: send("POST", "https://example.test/graphql"),
+                                  allow_readonly_post_patterns=patterns)
+
+        invalid = ["/graphql$", "["]
+        with patch("manual_ops_core.capture.has_playwright") as capability, self.assertRaises(CaptureError) as caught:
+            capture_live_url(self.workspace, url="https://example.test", output_raw_path=self.output,
+                             selectors=SELECTORS, allow_readonly_post_patterns=invalid, **IDS)
+        capability.assert_not_called()
+        self.assertEqual(caught.exception.exit_code, EXIT_CONTRACT)
+        context = self.page.context = Mock()
+        with self.assertRaises(CaptureError) as caught:
+            self.capture(url="https://example.test", allow_readonly_post_patterns=invalid)
+        self.assertEqual(caught.exception.exit_code, EXIT_CONTRACT)
+        context.route.assert_not_called()
         self.assertFalse(self.output.exists())
 
     def test_controlled_write_checks_intent_and_method_and_warns_after_click(self):
@@ -209,10 +280,12 @@ class CaptureTests(unittest.TestCase):
         self.page.locators[args["click_selectors"][0]].click.assert_not_called()
         for method in ("DELETE", "PATCH"):
             with self.subTest(method=method), self.assertRaisesRegex(CapturePolicyError, "may already"):
-                self._run_browser(label="Create", click=lambda send: send(method), **args)
-        with patch.object(self.page, "screenshot", side_effect=RuntimeError("unavailable")):
-            with self.assertRaisesRegex(CaptureError, "may already"):
-                self._run_browser(label="Create", **args)
+                self._run_browser(label="Create", click=lambda send, method=method: send(method), **args)
+        with (
+            patch.object(self.page, "screenshot", side_effect=RuntimeError("unavailable")),
+            self.assertRaisesRegex(CaptureError, "may already"),
+        ):
+            self._run_browser(label="Create", **args)
         routed = []
         self._run_browser(label="Create", click=lambda send: routed.append(send("POST")), **args)
         routed[0].continue_.assert_called_once()
@@ -223,7 +296,7 @@ class CaptureTests(unittest.TestCase):
                        {"output_raw_path": self.workspace.parent / "invalid.png"}]:
             args = {**IDS, "selectors": SELECTORS, "output_raw_path": self.output, "scope": make_scope(),
                     "click_selectors": [SELECTORS[0]["selector"]], **change}
-            with self.subTest(change=change), patch("ops.capture.has_playwright") as launch:
+            with self.subTest(change=change), patch("manual_ops_core.capture.has_playwright") as launch:
                 with self.assertRaises(CaptureError):
                     capture_live_url(self.workspace, url="https://example.test", **args)
                 launch.assert_not_called()
@@ -296,7 +369,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(caught.exception.decision.exit_code, EXIT_POLICY)
         self.assertEqual(caught.exception.exit_code, EXIT_POLICY)
         self.assertEqual(self.page.events, [])
-        with patch("ops.capture.has_playwright", return_value=False) as capability:
+        with patch("manual_ops_core.capture.has_playwright", return_value=False) as capability:
             with self.assertRaises(CapturePolicyError):
                 capture_live_url(self.workspace, url="https://example.test", output_raw_path=self.output,
                                  selectors=SELECTORS, scope=make_scope(), requires_write=True, **IDS)
@@ -311,13 +384,14 @@ class CaptureTests(unittest.TestCase):
         def corrupt(**kwargs):
             Path(kwargs["path"]).write_bytes(b"not a png")
 
-        with patch.object(self.page, "screenshot", side_effect=corrupt):
-            with self.assertRaises(CaptureError):
-                self.capture()
+        with patch.object(self.page, "screenshot", side_effect=corrupt), self.assertRaises(CaptureError):
+            self.capture()
         self.assertEqual(list(self.workspace.iterdir()), [])
-        with patch.object(self.page, "goto", side_effect=RuntimeError("navigation failed")):
-            with self.assertRaises(CaptureError):
-                self.capture(url="https://example.test")
+        with (
+            patch.object(self.page, "goto", side_effect=RuntimeError("navigation failed")),
+            self.assertRaises(CaptureError),
+        ):
+            self.capture(url="https://example.test")
 
     def test_invalid_contract_metadata_and_stability_settings_are_rejected(self) -> None:
         for kwargs in ({"evidence_id": "invalid"}, {"stability_wait_ms": -1},
@@ -329,7 +403,7 @@ class CaptureTests(unittest.TestCase):
             self.assertFalse(self.output.exists())
 
     def test_absent_playwright_is_lazy_and_reports_capability_exit_code(self) -> None:
-        with patch("ops.capture.importlib.util.find_spec", return_value=None):
+        with patch("manual_ops_core.capture.importlib.util.find_spec", return_value=None):
             self.assertFalse(has_playwright())
             with self.assertRaises(MissingCapabilityError) as caught:
                 capture_live_url(self.workspace, url="https://example.test", output_raw_path=self.output,
@@ -342,50 +416,56 @@ class CaptureTests(unittest.TestCase):
             "def guarded(name, *args, **kwargs):\n"
             "    if name.startswith('playwright'): raise ImportError('blocked for test')\n"
             "    return original(name, *args, **kwargs)\n"
-            "builtins.__import__ = guarded\nimport ops.capture\n"
+            "builtins.__import__ = guarded\nimport manual_ops_core.capture\n"
         )
         result = subprocess.run([sys.executable, "-B", "-c", script, str(SCRIPTS_DIR)],
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_clicks_without_scope_are_rejected_before_browser_start(self) -> None:
-        with patch("ops.capture.has_playwright") as capability:
-            with self.assertRaises(CapturePolicyError) as caught:
-                capture_live_url(
-                    self.workspace, url="https://example.test", output_raw_path=self.output,
-                    selectors=SELECTORS, click_selectors=[SELECTORS[0]["selector"]], **IDS,
-                )
+        with (
+            patch("manual_ops_core.capture.has_playwright") as capability,
+            self.assertRaises(CapturePolicyError) as caught,
+        ):
+            capture_live_url(
+                self.workspace, url="https://example.test", output_raw_path=self.output,
+                selectors=SELECTORS, click_selectors=[SELECTORS[0]["selector"]], **IDS,
+            )
         capability.assert_not_called()
         self.assertIn("scope", caught.exception.decision.reason.lower())
 
     def test_concurrent_publish_has_one_verified_winner(self):
-        from ops import capture
-        original_verify = capture.verify_png_image
         for fallback in (False, True):
-            target = self.workspace / f"race-{fallback}.png"
-            ready = threading.Barrier(2)
+            with self.subTest(fallback=fallback):
+                self._assert_concurrent_publish(fallback)
 
-            def verify(path):
-                result = original_verify(path)
-                self.assertNotEqual(path, target)
-                ready.wait(timeout=8)
-                return result
+    def _assert_concurrent_publish(self, fallback):
+        from manual_ops_core import capture
+        original_verify = capture.verify_png_image
+        target = self.workspace / f"race-{fallback}.png"
+        ready = threading.Barrier(2)
 
-            def publish(i):
-                page = FakePage()
-                page.screenshot = lambda **kwargs: Image.new("RGB", (1280, 720), i).save(kwargs["path"])
-                try:
-                    result = capture_from_page(page, self.workspace, output_raw_path=target, selectors=[],
-                                               viewport=VIEWPORT, **IDS)
-                except CaptureError:
-                    return None
-                return result["raw_image"]["sha256"]
+        def verify(path):
+            result = original_verify(path)
+            self.assertNotEqual(path, target)
+            ready.wait(timeout=8)
+            return result
 
-            links = (patch("ops.images.os.link", side_effect=OSError(errno.EOPNOTSUPP, "unsupported"))
-                     if fallback else nullcontext())
-            with links, patch.object(capture, "verify_png_image", side_effect=verify), ThreadPoolExecutor(2) as pool:
-                winners = [digest for digest in pool.map(publish, (1, 2)) if digest]
-            self.assertEqual(winners, [original_verify(target)[2]])
+        def publish(i):
+            page = FakePage()
+            page.screenshot = lambda **kwargs: Image.new("RGB", (1280, 720), i).save(kwargs["path"])
+            try:
+                result = capture_from_page(page, self.workspace, output_raw_path=target, selectors=[],
+                                           viewport=VIEWPORT, **IDS)
+            except CaptureError:
+                return None
+            return result["raw_image"]["sha256"]
+
+        links = (patch("manual_ops_core.images.os.link", side_effect=OSError(errno.EOPNOTSUPP, "unsupported"))
+                 if fallback else nullcontext())
+        with links, patch.object(capture, "verify_png_image", side_effect=verify), ThreadPoolExecutor(2) as pool:
+            winners = [digest for digest in pool.map(publish, (1, 2)) if digest]
+        self.assertEqual(winners, [original_verify(target)[2]])
 
     def test_raw_created_during_screenshot_is_preserved(self) -> None:
         screenshot = self.page.screenshot
@@ -394,110 +474,117 @@ class CaptureTests(unittest.TestCase):
             screenshot(**kwargs)
             self.output.write_bytes(b"preserve competing capture")
 
-        with patch.object(self.page, "screenshot", side_effect=create_competing_raw):
-            with self.assertRaises(CaptureError):
-                self.capture()
+        with patch.object(self.page, "screenshot", side_effect=create_competing_raw), self.assertRaises(CaptureError):
+            self.capture()
         self.assertEqual(self.output.read_bytes(), b"preserve competing capture")
         self.assertEqual([path.name for path in self.workspace.iterdir()], ["raw.png"])
 
     def test_live_wrapper_closes_browser_after_navigation_and_context_close_errors(self) -> None:
         for close_error in (False, True):
             with self.subTest(close_error=close_error):
-                closed = []
+                self._assert_close_after_navigation_error(close_error)
 
-                def close_context():
-                    closed.append("context")
-                    if close_error:
-                        raise RuntimeError("context close failed")
+    def _assert_close_after_navigation_error(self, close_error):
+        closed = []
 
-                context = SimpleNamespace(route=lambda *args: None, unroute=lambda *args: None, new_page=lambda: self.page, close=close_context)
-                browser = SimpleNamespace(new_context=lambda **kwargs: context, close=lambda: closed.append("browser"))
+        def close_context():
+            closed.append("context")
+            if close_error:
+                raise RuntimeError("context close failed")
 
-                class Manager:
-                    def __enter__(self):
-                        return SimpleNamespace(chromium=SimpleNamespace(launch=lambda **kwargs: browser))
+        context = SimpleNamespace(route=lambda *args: None, unroute=lambda *args: None, new_page=lambda: self.page, close=close_context)
+        browser = SimpleNamespace(new_context=lambda **kwargs: context, close=lambda: closed.append("browser"))
 
-                    def __exit__(self, *args):
-                        closed.append("driver")
+        class Manager:
+            def __enter__(self):
+                return SimpleNamespace(chromium=SimpleNamespace(launch=lambda **kwargs: browser))
 
-                module = ModuleType("playwright.sync_api")
-                module.sync_playwright = Manager
-                with patch("ops.capture.has_playwright", return_value=True), patch.dict(
-                    sys.modules, {"playwright.sync_api": module}
-                ), patch.object(self.page, "goto", side_effect=RuntimeError("navigation failed")):
-                    with self.assertRaises(CaptureError):
-                        capture_live_url(self.workspace, url="https://example.test", output_raw_path=self.output,
-                                         selectors=SELECTORS, **IDS)
-                self.assertEqual(closed, ["context", "browser", "driver"])
-                self.assertFalse(self.output.exists())
+            def __exit__(self, *args):
+                closed.append("driver")
+
+        module = ModuleType("playwright.sync_api")
+        module.sync_playwright = Manager
+        with (
+            patch("manual_ops_core.capture.has_playwright", return_value=True),
+            patch.dict(sys.modules, {"playwright.sync_api": module}),
+            patch.object(self.page, "goto", side_effect=RuntimeError("navigation failed")),
+            self.assertRaises(CaptureError),
+        ):
+            capture_live_url(self.workspace, url="https://example.test", output_raw_path=self.output,
+                             selectors=SELECTORS, **IDS)
+        self.assertEqual(closed, ["context", "browser", "driver"])
+        self.assertFalse(self.output.exists())
 
     def test_live_wrapper_launch_options_click_order_and_cleanup_offline(self) -> None:
         for persistent, host in ((False, "127.0.0.1"), (True, "localhost"), (False, "example.test")):
             with self.subTest(persistent=persistent, host=host):
-                page = FakePage()
-                events = []
-                context = SimpleNamespace(route=lambda *args: None, unroute=lambda *args: None, new_page=lambda: page, close=lambda: events.append("context closed"))
+                self._assert_launch_and_click_order(persistent, host)
 
-                def new_context(**kwargs):
-                    events.append(("context", kwargs))
-                    return context
+    def _assert_launch_and_click_order(self, persistent, host):
+        page = FakePage()
+        events = []
+        context = SimpleNamespace(route=lambda *args: None, unroute=lambda *args: None, new_page=lambda: page, close=lambda: events.append("context closed"))
 
-                browser = SimpleNamespace(new_context=new_context, close=lambda: events.append("browser closed"))
+        def new_context(**kwargs):
+            events.append(("context", kwargs))
+            return context
 
-                def launch(**kwargs):
-                    events.append(("launch", kwargs))
-                    return browser
+        browser = SimpleNamespace(new_context=new_context, close=lambda: events.append("browser closed"))
 
-                def launch_persistent(**kwargs):
-                    events.append(("persistent", kwargs))
-                    return context
+        def launch(**kwargs):
+            events.append(("launch", kwargs))
+            return browser
 
-                class Manager:
-                    def __enter__(self):
-                        return SimpleNamespace(chromium=SimpleNamespace(
-                            launch=launch, launch_persistent_context=launch_persistent))
+        def launch_persistent(**kwargs):
+            events.append(("persistent", kwargs))
+            return context
 
-                    def __exit__(self, *args):
-                        events.append("driver closed")
+        class Manager:
+            def __enter__(self):
+                return SimpleNamespace(chromium=SimpleNamespace(
+                    launch=launch, launch_persistent_context=launch_persistent))
 
-                module = ModuleType("playwright.sync_api")
-                module.sync_playwright = Manager
-                out = self.workspace / f"capture-{persistent}-{host}.png"
-                with patch("ops.capture.has_playwright", return_value=True), patch.dict(
-                    sys.modules, {"playwright.sync_api": module}
-                ):
-                    doc = capture_live_url(
-                        self.workspace, url=f"http://{host}/demo", output_raw_path=out, selectors=SELECTORS,
-                        device_scale_factor=2, profile_dir=self.workspace / "profile" if persistent else None,
-                        click_selectors=[item["selector"] for item in SELECTORS], scope=make_scope(), **IDS,
-                        headless=False, channel="chrome", scroll_to_selector=SELECTORS[0]["selector"],
-                        full_page=True,
-                    )
-                self.assertEqual(validate_document("evidence", doc), [])
-                options = events[0][1]
-                self.assertIs(options["headless"], False)
-                self.assertEqual(options["channel"], "chrome")
-                if host in ("127.0.0.1", "localhost"):
-                    self.assertEqual(options["args"], ["--no-proxy-server"])
-                else:
-                    self.assertNotIn("args", options)
-                context_options = options if persistent else events[1][1]
-                self.assertEqual(context_options["device_scale_factor"], 2)
-                self.assertEqual(context_options["viewport"], {"width": 1280, "height": 720})
-                self.assertEqual(context_options["service_workers"], "block")
-                self.assertEqual([e[1] for e in page.events if e[0] == "click"],
-                                 [item["selector"] for item in SELECTORS])
-                scroll_index = page.events.index(("scroll", SELECTORS[0]["selector"]))
-                self.assertGreater(scroll_index, max(
-                    index for index, event in enumerate(page.events) if event[0] == "click"
-                ))
-                self.assertLess(scroll_index, min(
-                    index for index, event in enumerate(page.events) if event[0] == "box"
-                ))
-                self.assertEqual(len([e for e in page.events if e[0] == "goto"]), 1)
-                self.assertIn("context closed", events)
-                self.assertEqual("browser closed" in events, not persistent)
-                self.assertEqual(events[-1], "driver closed")
+            def __exit__(self, *args):
+                events.append("driver closed")
+
+        module = ModuleType("playwright.sync_api")
+        module.sync_playwright = Manager
+        out = self.workspace / f"capture-{persistent}-{host}.png"
+        with patch("manual_ops_core.capture.has_playwright", return_value=True), patch.dict(
+            sys.modules, {"playwright.sync_api": module}
+        ):
+            doc = capture_live_url(
+                self.workspace, url=f"http://{host}/demo", output_raw_path=out, selectors=SELECTORS,
+                device_scale_factor=2, profile_dir=self.workspace / "profile" if persistent else None,
+                click_selectors=[item["selector"] for item in SELECTORS], scope=make_scope(), **IDS,
+                headless=False, channel="chrome", scroll_to_selector=SELECTORS[0]["selector"],
+                full_page=True,
+            )
+        self.assertEqual(validate_document("evidence", doc), [])
+        options = events[0][1]
+        self.assertIs(options["headless"], False)
+        self.assertEqual(options["channel"], "chrome")
+        if host in ("127.0.0.1", "localhost"):
+            self.assertEqual(options["args"], ["--no-proxy-server"])
+        else:
+            self.assertNotIn("args", options)
+        context_options = options if persistent else events[1][1]
+        self.assertEqual(context_options["device_scale_factor"], 2)
+        self.assertEqual(context_options["viewport"], {"width": 1280, "height": 720})
+        self.assertEqual(context_options["service_workers"], "block")
+        self.assertEqual([e[1] for e in page.events if e[0] == "click"],
+                         [item["selector"] for item in SELECTORS])
+        scroll_index = page.events.index(("scroll", SELECTORS[0]["selector"]))
+        self.assertGreater(scroll_index, max(
+            index for index, event in enumerate(page.events) if event[0] == "click"
+        ))
+        self.assertLess(scroll_index, min(
+            index for index, event in enumerate(page.events) if event[0] == "box"
+        ))
+        self.assertEqual(len([e for e in page.events if e[0] == "goto"]), 1)
+        self.assertIn("context closed", events)
+        self.assertEqual("browser closed" in events, not persistent)
+        self.assertEqual(events[-1], "driver closed")
 
     def test_manual_login_uses_visible_persistent_context_waits_and_closes(self) -> None:
         events = []
@@ -519,7 +606,7 @@ class CaptureTests(unittest.TestCase):
         module = ModuleType("playwright.sync_api")
         module.sync_playwright = Manager
         profile_dir = self.workspace.parent / "manual-login-profile"
-        with patch("ops.capture.has_playwright", return_value=True), patch.dict(
+        with patch("manual_ops_core.capture.has_playwright", return_value=True), patch.dict(
             sys.modules, {"playwright.sync_api": module}
         ):
             result = open_manual_login_session(

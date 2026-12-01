@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 VALID_EVENTS = ("session-start", "user-prompt", "pre-tool-use", "post-tool-use", "pre-compact", "stop", "session-end")

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Any
 
 from docx import Document
@@ -12,14 +12,12 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from ops import CONTRACT_VERSION  # noqa: E402
-from ops.contracts import validate_document  # noqa: E402
-
+from manual_ops_core import CONTRACT_VERSION
+from manual_ops_core.contracts import validate_document
 
 PRESETS: dict[str, dict[str, Any]] = {
     "modern-saas": {"color": "1E3A8A", "margin": 2.3, "cover": True, "revision": False, "toc": False, "numbering_zh": "none", "numbering_en": "decimal", "header": None, "gaps": False},

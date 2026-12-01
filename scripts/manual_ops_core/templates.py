@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from collections import Counter
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import site
 import sys
 import tempfile
-from typing import Any, Iterable
 import zipfile
+from collections import Counter
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
 from xml.etree import ElementTree
 
 from docx import Document
@@ -21,9 +22,8 @@ from docx.enum.section import WD_ORIENT
 from docx.oxml.ns import qn
 from docx.shared import Length
 
-from ops import CONTRACT_VERSION, EXIT_CONTRACT
-from ops.contracts import REPO_ROOT, validate_document
-
+from manual_ops_core import CONTRACT_VERSION, EXIT_CONTRACT
+from manual_ops_core.contracts import REPO_ROOT, validate_document
 
 BUILTIN_PRESETS = ("modern-saas", "enterprise-sop", "quickstart-guide", "compliance-audit")
 SUPPORTED_LOCALES = ("zh-CN", "en-US")
@@ -236,7 +236,7 @@ def _page_profile(doc: Any, xml_text: str, defaults: dict[str, Any]) -> dict[str
 
 
 def _heading_numbering(doc: Any) -> str:
-    headings = [p.text for p in doc.paragraphs if p.style is not None and re.fullmatch(r"Heading [1-4]", p.style.name, re.I)]
+    headings = [p.text for p in doc.paragraphs if p.style is not None and re.fullmatch(r"Heading [1-4]", p.style.name, re.IGNORECASE)]
     if any(_ZH_HEADING_RE.match(text) for text in headings):
         return "chapter_zh"
     if any(_DECIMAL_HEADING_RE.match(text) for text in headings):
@@ -250,7 +250,7 @@ def _caption_template(doc: Any, locale: str) -> str:
         if match := re.match(r"^图\s*\d+\s*([：:]?)\s*", text):
             separator = match.group(1) or " "
             return f"图 {{n}}{separator}{{caption}}"
-        if match := re.match(r"^Figure\s+\d+\s*(:?)\s*", text, re.I):
+        if match := re.match(r"^Figure\s+\d+\s*(:?)\s*", text, re.IGNORECASE):
             separator = ": " if match.group(1) else " "
             return f"Figure {{n}}{separator}{{caption}}"
     return "图 {n}：{caption}" if locale == "zh-CN" else "Figure {n}: {caption}"

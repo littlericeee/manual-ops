@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
+import importlib.util
+import math
+import re
+import tempfile
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime, timezone
-import importlib.util
-import math
-from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
-import re
-import tempfile
-from typing import Any, Callable, TypeGuard
+from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 
-from ops import CONTRACT_VERSION, EXIT_CAPABILITY, EXIT_INTEGRITY, EXIT_POLICY
-from ops.contracts import WRITE_ACTIONS, validate_document
-from ops.images import ImageIntegrityError, ensure_workspace_relative, publish_new_image, verify_png_image
-from ops.policy import PolicyDecision, evaluate_action
+from manual_ops_core import CONTRACT_VERSION, EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_INTEGRITY, EXIT_POLICY
+from manual_ops_core.contracts import WRITE_ACTIONS, validate_document
+from manual_ops_core.images import ImageIntegrityError, ensure_workspace_relative, publish_new_image, verify_png_image
+from manual_ops_core.policy import PolicyDecision, evaluate_action
 
 LIVE_EVIDENCE_TYPES = frozenset({"visible_ui", "observed_action"})
 _WRITE_LABELS = {
@@ -28,7 +28,7 @@ _WRITE_LABELS = {
     "approval": r"\b(approve|reject|approval)\b|审批|批准|驳回",
     "import_export": r"\b(import|export)\b|导入|导出",
 }
-_SUBMIT_LABEL = re.compile(r"\b(submit|save|confirm)\b|提交|保存|确认", re.I)
+_SUBMIT_LABEL = re.compile(r"\b(submit|save|confirm)\b|提交|保存|确认", re.IGNORECASE)
 _WRITE_METHODS = {
     "create": {"POST"}, "update": {"PUT", "PATCH"}, "delete": {"DELETE"},
     "approval": {"POST"}, "import_export": {"POST"},
@@ -45,6 +45,12 @@ class MissingCapabilityError(CaptureError):
     """Live capture requires the optional Playwright package."""
 
     exit_code = EXIT_CAPABILITY
+
+
+class CapturePatternError(CaptureError):
+    """The read-only POST URL patterns could not be compiled."""
+
+    exit_code = EXIT_CONTRACT
 
 
 class CapturePolicyError(CaptureError):
@@ -144,17 +150,17 @@ def _guard_click_element(locator: Any, selector: str, scope: dict[str, Any] | No
     label = " ".join(str(meta.get(k, "")) for k in ("text", "aria", "testid", "action", "name", "id"))
     label = label.replace("_", " ")
     if str(meta.get("text", "")).strip().casefold() in {"close", "cancel", "关闭", "取消"} and not meta.get("action"):
-        label = re.sub(r"\b(close|cancel)-(create|edit)\b", r"\1", label, flags=re.I)
-    intents = {kind for kind, pattern in _WRITE_LABELS.items() if re.search(pattern, label, re.I)}
+        label = re.sub(r"\b(close|cancel)-(create|edit)\b", r"\1", label, flags=re.IGNORECASE)
+    intents = {kind for kind, pattern in _WRITE_LABELS.items() if re.search(pattern, label, re.IGNORECASE)}
     submit = meta.get("type") == "submit" or _SUBMIT_LABEL.search(label)
-    if re.search(r"\bnew\b", label, re.I):
+    if re.search(r"\bnew\b", label, re.IGNORECASE):
         if meta.get("opensDialog") and not intents and not submit:
             return False
         intents.add("create")
     if not intents and not submit:
         if not read_only and not re.search(
             r"\b(tab|query|search|filter|reset|detail|view|inspect|open|next|back|close|cancel)\b"
-            r"|查询|筛选|重置|详情|查看|打开|返回|关闭|取消", label, re.I
+            r"|查询|筛选|重置|详情|查看|打开|返回|关闭|取消", label, re.IGNORECASE
         ):
             raise _policy_block(f"Cannot identify the intent of control {selector!r}.")
         return False
@@ -164,25 +170,49 @@ def _guard_click_element(locator: Any, selector: str, scope: dict[str, Any] | No
     return True
 
 
+def _compile_post_patterns(patterns: Sequence[str] | None) -> tuple[re.Pattern[str], ...]:
+    if isinstance(patterns, str):
+        patterns = (patterns,)
+    try:
+        return tuple(re.compile(pattern) for pattern in patterns or () if pattern != "")
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise CapturePatternError(f"Invalid --allow-readonly-post-pattern: {exc}") from exc
+
+
 @contextmanager
-def _request_guard(context: Any, allowed_methods: set[str], *, owned_context: bool = False) -> Iterator[Callable[[], None]]:
-    blocked: list[str] = []
+def _request_guard(
+    context: Any, allowed_methods: set[str], post_patterns: Sequence[re.Pattern[str]],
+    *, after_click: Callable[[], bool], owned_context: bool = False,
+) -> Iterator[Callable[[], None]]:
+    blocked: str | None = None
 
     def route_guard(route: Any) -> None:
+        nonlocal blocked
         method = str(route.request.method).upper()
-        if method in {"GET", "HEAD", "OPTIONS"} or method in allowed_methods:
+        if (
+            method in {"GET", "HEAD", "OPTIONS"} or method in allowed_methods
+            or (method == "POST" and any(pattern.search(route.request.url) for pattern in post_patterns))
+        ):
             route.continue_()
         else:
-            blocked.append(method)
+            if blocked is None:
+                phase = "after post_click" if after_click() else "during page_load"
+                blocked = f"Capture guard blocked unauthorized HTTP method {method} {phase}."
             route.abort()
 
     def check() -> None:
-        if blocked:
-            raise _policy_block(f"Capture guard blocked unauthorized HTTP method {blocked[0]}.")
+        if blocked is not None:
+            raise _policy_block(blocked)
 
     context.route("**/*", route_guard)
     try:
         yield check
+    except CapturePolicyError:
+        raise
+    except Exception:
+        # Aborting a request can also make Playwright raise before the next explicit check.
+        check()
+        raise
     finally:
         if not owned_context:
             context.unroute("**/*", route_guard)
@@ -262,7 +292,7 @@ def _prepare_capture(workspace_dir: Path, output_raw_path: Path, selectors: list
         "contract_version": CONTRACT_VERSION,
         "evidence_id": evidence_id, "capture_id": capture_id, "session_id": session_id,
         "page_id": page_id, "operation_id": operation_id,
-        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "captured_at": datetime.now(UTC).isoformat(),
         "evidence_type": evidence_type, "supports_claim": supports_claim, "scale_mode": "css",
         "viewport": deepcopy(viewport),
         "raw_image": {"path": relative_output, "sha256": "0" * 64,
@@ -301,12 +331,14 @@ def capture_from_page(
     action_executed: bool = False,
     check_requests: Callable[[], None] | None = None,
     full_page: bool = False,
+    allow_readonly_post_patterns: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Capture and measure through the same supplied synchronous Page.
 
     Rejected captures are removed and never returned as active evidence.
     The destination is published only after all integrity checks pass.
     """
+    post_patterns = _compile_post_patterns(allow_readonly_post_patterns)
     _enforce_policy(scope, action_category, requires_write)
     if evidence_type not in LIVE_EVIDENCE_TYPES:
         raise CaptureError(
@@ -325,12 +357,15 @@ def capture_from_page(
     temporary_path = None
     try:
         needs_route = check_requests is None and (url is not None or hasattr(page, "context"))
-        guard = _request_guard(page.context, set()) if needs_route else nullcontext(check_requests)
-        with guard as check_requests:
+        guard = (
+            _request_guard(page.context, set(), post_patterns, after_click=lambda: action_executed and url is None)
+            if needs_route else nullcontext(check_requests)
+        )
+        with guard as check_pending:
             if url is not None:
                 page.goto(url, wait_until="networkidle")
-                if check_requests is not None:
-                    check_requests()
+                if check_pending is not None:
+                    check_pending()
             observed = []
             for item in selectors:
                 locator = page.locator(item["selector"]).first
@@ -361,11 +396,11 @@ def capture_from_page(
                         raise CaptureError("Bounding box exceeds the full-page screenshot dimensions.")
             elif (width, height) != (viewport["width"], viewport["height"]):
                 raise CaptureError("Screenshot dimensions differ from the CSS viewport.")
-            doc["captured_at"] = datetime.now(timezone.utc).isoformat()
+            doc["captured_at"] = datetime.now(UTC).isoformat()
             doc["raw_image"].update(sha256=digest, width=width, height=height)
             _validate_evidence(doc)
-            if check_requests is not None:
-                check_requests()
+            if check_pending is not None:
+                check_pending()
             publish_new_image(workspace_dir, temporary_path, output)
             return doc
     except CaptureError:
@@ -403,6 +438,7 @@ def capture_live_url(
     operation: dict[str, Any] | None = None,
     action_category: str = "query",
     requires_write: bool = False,
+    allow_readonly_post_patterns: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Launch an isolated context or an explicitly supplied capture profile.
 
@@ -410,6 +446,7 @@ def capture_live_url(
     and requires an actual executed action before minting observed_action evidence.
     No cookie database or browser storage file is read by this module.
     """
+    post_patterns = _compile_post_patterns(allow_readonly_post_patterns)
     if scope is None and click_selectors:
         raise _policy_block("Automatic clicks require a valid scope; capture without scope is screenshot-only.")
     if operation is not None and (
@@ -469,7 +506,9 @@ def capture_live_url(
                 else:
                     browser = driver.chromium.launch(**launch_options)
                     context = browser.new_context(**context_options)
-                with _request_guard(context, allowed_methods, owned_context=True) as check_requests:
+                with _request_guard(
+                    context, allowed_methods, post_patterns, after_click=lambda: click_attempted, owned_context=True,
+                ) as check_requests:
                     page = context.new_page()
                     page.goto(url, wait_until="networkidle")
                     check_requests()

@@ -7,20 +7,21 @@ import argparse
 import importlib.util
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import shlex
 import shutil
 import sys
 import tempfile
-from typing import Any, Sequence
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import (  # noqa: E402
+from manual_ops_core import (
     EXIT_CAPABILITY,
     EXIT_CONTRACT,
     EXIT_INTEGRITY,
@@ -29,7 +30,7 @@ from ops import (  # noqa: E402
     EXIT_POLICY,
     EXIT_SANITIZE,
 )
-from ops.hooks import VALID_EVENTS, run_hook  # noqa: E402
+from manual_ops_core.hooks import VALID_EVENTS, run_hook
 
 SCHEMA_KINDS = ("scope", "operation", "evidence", "qa", "release", "prd", "template-profile")
 TEMPLATE_PRESETS = ("modern-saas", "enterprise-sop", "quickstart-guide", "compliance-audit")
@@ -53,7 +54,7 @@ def _print_json(payload: Any) -> None:
 
 
 def _handle_state_error(exc: Exception) -> int:
-    from ops.state import ContractValidationError, PolicyBlockedError
+    from manual_ops_core.state import ContractValidationError, PolicyBlockedError
 
     if isinstance(exc, PolicyBlockedError):
         print(f"[POLICY_BLOCKED] {exc}", file=sys.stderr)
@@ -67,7 +68,7 @@ def _handle_state_error(exc: Exception) -> int:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    from ops.doctor import collect_capabilities
+    from manual_ops_core.doctor import collect_capabilities
 
     skills_dir = Path(args.skills_dir) if args.skills_dir else None
     report = collect_capabilities(skills_dir=skills_dir)
@@ -82,7 +83,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
-    from ops.contracts import validate_document
+    from manual_ops_core.contracts import validate_document
 
     data, code = _read_json_file(args.file)
     if code != EXIT_OK:
@@ -98,7 +99,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 
 def _cmd_sanitize_check(args: argparse.Namespace) -> int:
-    from ops.sanitize import scan_directory
+    from manual_ops_core.sanitize import scan_directory
 
     target_dir = Path(args.target_dir)
     if not target_dir.is_dir():
@@ -128,7 +129,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
-    from ops.state import init_workspace
+    from manual_ops_core.state import init_workspace
 
     ws = Path(args.workspace)
     db_path = init_workspace(ws)
@@ -137,7 +138,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 
 def _cmd_scope_register(args: argparse.Namespace) -> int:
-    from ops.state import StateError, register_scope
+    from manual_ops_core.state import StateError, register_scope
 
     data, code = _read_json_file(args.file)
     if code != EXIT_OK:
@@ -151,7 +152,7 @@ def _cmd_scope_register(args: argparse.Namespace) -> int:
 
 
 def _cmd_scope_show(args: argparse.Namespace) -> int:
-    from ops.state import StateError, get_active_scope
+    from manual_ops_core.state import StateError, get_active_scope
 
     try:
         scope = get_active_scope(Path(args.workspace), scope_id=args.scope_id)
@@ -165,7 +166,7 @@ def _cmd_scope_show(args: argparse.Namespace) -> int:
 
 
 def _cmd_state_next_id(args: argparse.Namespace) -> int:
-    from ops.state import StateError, next_id
+    from manual_ops_core.state import StateError, next_id
 
     try:
         identifier = next_id(Path(args.workspace), args.kind)
@@ -176,7 +177,7 @@ def _cmd_state_next_id(args: argparse.Namespace) -> int:
 
 
 def _cmd_state_upsert_op(args: argparse.Namespace) -> int:
-    from ops.state import StateError, upsert_operation
+    from manual_ops_core.state import StateError, upsert_operation
 
     data, code = _read_json_file(args.file)
     if code != EXIT_OK:
@@ -190,7 +191,7 @@ def _cmd_state_upsert_op(args: argparse.Namespace) -> int:
 
 
 def _cmd_state_register_evidence(args: argparse.Namespace) -> int:
-    from ops.state import StateError, register_evidence
+    from manual_ops_core.state import StateError, register_evidence
 
     data, code = _read_json_file(args.file)
     if code != EXIT_OK:
@@ -204,7 +205,7 @@ def _cmd_state_register_evidence(args: argparse.Namespace) -> int:
 
 
 def _cmd_state_claim(args: argparse.Namespace) -> int:
-    from ops.state import StateError, claim_next_operation
+    from manual_ops_core.state import StateError, claim_next_operation
 
     try:
         claimed = claim_next_operation(
@@ -219,7 +220,7 @@ def _cmd_state_claim(args: argparse.Namespace) -> int:
 
 
 def _cmd_state_record(args: argparse.Namespace) -> int:
-    from ops.state import StateError, record_operation_outcome
+    from manual_ops_core.state import StateError, record_operation_outcome
 
     blocker_obj = None
     if args.blocker_json:
@@ -245,7 +246,7 @@ def _cmd_state_record(args: argparse.Namespace) -> int:
 
 
 def _cmd_state_recover(args: argparse.Namespace) -> int:
-    from ops.state import StateError, recover_workspace
+    from manual_ops_core.state import StateError, recover_workspace
 
     try:
         report = recover_workspace(Path(args.workspace))
@@ -256,7 +257,7 @@ def _cmd_state_recover(args: argparse.Namespace) -> int:
 
 
 def _cmd_state_summary(args: argparse.Namespace) -> int:
-    from ops.state import StateError, compute_coverage
+    from manual_ops_core.state import StateError, compute_coverage
 
     try:
         coverage = compute_coverage(Path(args.workspace), scope_id=args.scope_id)
@@ -267,8 +268,8 @@ def _cmd_state_summary(args: argparse.Namespace) -> int:
 
 
 def _cmd_policy_check(args: argparse.Namespace) -> int:
-    from ops.policy import evaluate_action
-    from ops.state import StateError, get_active_scope, record_policy_block
+    from manual_ops_core.policy import evaluate_action
+    from manual_ops_core.state import StateError, get_active_scope, record_policy_block
 
     ws = Path(args.workspace)
     try:
@@ -320,8 +321,15 @@ def _parse_selectors(args: argparse.Namespace) -> tuple[list[dict[str, str]] | N
 
 
 def _cmd_capture_live(args: argparse.Namespace) -> int:
-    from ops.capture import CaptureError, CapturePolicyError, MissingCapabilityError, capture_live_url
-    from ops.state import StateError, get_active_scope, get_operation, list_evidences, next_id, register_evidence
+    from manual_ops_core.capture import CaptureError, CapturePolicyError, MissingCapabilityError, capture_live_url
+    from manual_ops_core.state import (
+        StateError,
+        get_active_scope,
+        get_operation,
+        list_evidences,
+        next_id,
+        register_evidence,
+    )
 
     ws = Path(args.workspace)
     selectors, code = _parse_selectors(args)
@@ -384,6 +392,7 @@ def _cmd_capture_live(args: argparse.Namespace) -> int:
             headless=not args.headed,
             channel=args.channel,
             click_selectors=args.click,
+            allow_readonly_post_patterns=args.allow_readonly_post_patterns,
             scroll_to_selector=args.scroll_to,
             full_page=args.full_page,
             scope=scope,
@@ -399,7 +408,7 @@ def _cmd_capture_live(args: argparse.Namespace) -> int:
         return EXIT_CAPABILITY
     except CaptureError as exc:
         print(f"[CAPTURE_ERROR] {exc}", file=sys.stderr)
-        return EXIT_INTEGRITY
+        return exc.exit_code
 
     try:
         if args.register:
@@ -417,7 +426,7 @@ def _cmd_capture_live(args: argparse.Namespace) -> int:
 
 
 def _cmd_capture_login(args: argparse.Namespace) -> int:
-    from ops.capture import CaptureError, MissingCapabilityError, open_manual_login_session
+    from manual_ops_core.capture import CaptureError, MissingCapabilityError, open_manual_login_session
 
     try:
         result = open_manual_login_session(
@@ -438,8 +447,8 @@ def _cmd_capture_login(args: argparse.Namespace) -> int:
 
 
 def _cmd_image_annotate(args: argparse.Namespace) -> int:
-    from ops.state import StateError, register_evidence
-    from ops.images import ImageIntegrityError, attach_derived_image, process_image_pipeline
+    from manual_ops_core.images import ImageIntegrityError, attach_derived_image, process_image_pipeline
+    from manual_ops_core.state import StateError, register_evidence
 
     ws = Path(args.workspace)
     evidence_doc = None
@@ -516,7 +525,7 @@ def _cmd_image_annotate(args: argparse.Namespace) -> int:
 
 
 def _cmd_prd_import(args: argparse.Namespace) -> int:
-    from ops.prd import PrdError, import_prd
+    from manual_ops_core.prd import PrdError, import_prd
 
     try:
         record = import_prd(
@@ -534,7 +543,7 @@ def _cmd_prd_import(args: argparse.Namespace) -> int:
 
 
 def _cmd_prd_list(args: argparse.Namespace) -> int:
-    from ops.prd import PrdError, list_prds
+    from manual_ops_core.prd import PrdError, list_prds
 
     try:
         items = list_prds(Path(args.workspace), module_id=args.module_id)
@@ -546,7 +555,7 @@ def _cmd_prd_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_prd_read(args: argparse.Namespace) -> int:
-    from ops.prd import PrdError, read_prd_section
+    from manual_ops_core.prd import PrdError, read_prd_section
 
     try:
         payload = read_prd_section(
@@ -576,7 +585,7 @@ def _read_json_array(path_str: str | None, option: str) -> tuple[list[Any] | Non
 
 
 def _handle_document_error(exc: Exception) -> int:
-    from ops.document import UnsupportedMarkdownError
+    from manual_ops_core.document import UnsupportedMarkdownError
 
     label = "UNSUPPORTED_MARKDOWN" if isinstance(exc, UnsupportedMarkdownError) else "DOCUMENT_BUILD_ERROR"
     print(f"[{label}] {exc}", file=sys.stderr)
@@ -584,7 +593,7 @@ def _handle_document_error(exc: Exception) -> int:
 
 
 def _handle_release_error(exc: Exception) -> int:
-    from ops.release import ReleaseContractError, RendererUnavailableError
+    from manual_ops_core.release import ReleaseContractError, RendererUnavailableError
 
     if isinstance(exc, RendererUnavailableError):
         label, code = "RENDERER_UNAVAILABLE", EXIT_CAPABILITY
@@ -597,14 +606,14 @@ def _handle_release_error(exc: Exception) -> int:
 
 
 def _cmd_doc_build(args: argparse.Namespace) -> int:
-    from ops.document import DocumentBuildError, build_section_docx
+    from manual_ops_core.document import DocumentBuildError, build_section_docx
 
     evidences, code = _read_json_array(args.evidences_json, "--evidences-json")
     if code != EXIT_OK:
         return code
     ws = Path(args.workspace)
     if not args.evidences_json:
-        from ops.state import StateError, list_evidences
+        from manual_ops_core.state import StateError, list_evidences
         try:
             evidences = list_evidences(ws) if (ws / "state.sqlite").is_file() else None
         except StateError as exc:
@@ -657,14 +666,14 @@ def _write_optional_json(path_str: str | None, payload: Any) -> None:
 
 
 def _cmd_template_list(args: argparse.Namespace) -> int:
-    from ops.templates import list_builtin_presets
+    from manual_ops_core.templates import list_builtin_presets
 
     _print_json(list_builtin_presets())
     return EXIT_OK
 
 
 def _cmd_template_show(args: argparse.Namespace) -> int:
-    from ops.templates import TemplateError, get_builtin_profile
+    from manual_ops_core.templates import TemplateError, get_builtin_profile
 
     try:
         profile = get_builtin_profile(args.preset, locale=args.locale)
@@ -675,7 +684,7 @@ def _cmd_template_show(args: argparse.Namespace) -> int:
 
 
 def _cmd_template_extract(args: argparse.Namespace) -> int:
-    from ops.templates import TemplateError, extract_reference_profile
+    from manual_ops_core.templates import TemplateError, extract_reference_profile
 
     try:
         profile = extract_reference_profile(
@@ -692,7 +701,7 @@ def _cmd_template_extract(args: argparse.Namespace) -> int:
 
 
 def _cmd_template_inspect(args: argparse.Namespace) -> int:
-    from ops.templates import TemplateError, inspect_custom_template
+    from manual_ops_core.templates import TemplateError, inspect_custom_template
 
     try:
         profile = inspect_custom_template(
@@ -709,7 +718,7 @@ def _cmd_template_inspect(args: argparse.Namespace) -> int:
 
 
 def _cmd_qa_render(args: argparse.Namespace) -> int:
-    from ops.release import ReleaseError, render_docx_pages
+    from manual_ops_core.release import ReleaseError, render_docx_pages
 
     try:
         result = render_docx_pages(Path(args.docx), Path(args.output_dir))
@@ -720,8 +729,8 @@ def _cmd_qa_render(args: argparse.Namespace) -> int:
 
 
 def _cmd_qa_record(args: argparse.Namespace) -> int:
-    from ops.release import ReleaseError, record_layout_qa
-    from ops.state import StateError, next_id
+    from manual_ops_core.release import ReleaseError, record_layout_qa
+    from manual_ops_core.state import StateError, next_id
 
     ws = Path(args.workspace)
     pages, code = _read_json_array(args.pages_json, "--pages-json")
@@ -756,8 +765,8 @@ def _cmd_qa_record(args: argparse.Namespace) -> int:
 
 
 def _cmd_release_stage(args: argparse.Namespace) -> int:
-    from ops.release import ReleaseError, stage_candidate_release
-    from ops.state import StateError, compute_coverage, get_active_scope
+    from manual_ops_core.release import ReleaseError, stage_candidate_release
+    from manual_ops_core.state import StateError, compute_coverage, get_active_scope
 
     ws = Path(args.workspace)
     for fmt, _path in args.artifact:
@@ -826,7 +835,7 @@ def _cmd_release_stage(args: argparse.Namespace) -> int:
 
 
 def _cmd_release_promote(args: argparse.Namespace) -> int:
-    from ops.release import ReleaseError, promote_release
+    from manual_ops_core.release import ReleaseError, promote_release
 
     try:
         result = promote_release(Path(args.workspace), release_id=args.release_id)
@@ -837,7 +846,7 @@ def _cmd_release_promote(args: argparse.Namespace) -> int:
 
 
 def _cmd_release_recover(args: argparse.Namespace) -> int:
-    from ops.release import ReleaseError, recover_release_state
+    from manual_ops_core.release import ReleaseError, recover_release_state
 
     try:
         result = recover_release_state(Path(args.workspace))
@@ -848,7 +857,7 @@ def _cmd_release_recover(args: argparse.Namespace) -> int:
 
 
 def _cmd_release_export(args: argparse.Namespace) -> int:
-    from ops.release import ReleaseError, export_public_bundle
+    from manual_ops_core.release import ReleaseError, export_public_bundle
 
     try:
         result = export_public_bundle(
@@ -914,7 +923,7 @@ def _is_installed_hook(item: Any, python: Path, entrypoint: str, event: str) -> 
         return False
     if len(args) != 3 or args[1] not in {entrypoint, "${MANUAL_OPS_HOME}/scripts/hook_entry.py"} or args[2] != event:
         return False
-    return args[0] == str(python) or bool(re.fullmatch(r"(pythonw?|pypy)[\d.]*(?:\.exe)?", Path(args[0]).name, re.I))
+    return args[0] == str(python) or bool(re.fullmatch(r"(pythonw?|pypy)[\d.]*(?:\.exe)?", Path(args[0]).name, re.IGNORECASE))
 
 
 def _merge_hook_config(existing: Any, python: Path) -> dict[str, Any]:
@@ -1134,6 +1143,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap_live.add_argument("--headed", action="store_true")
     p_cap_live.add_argument("--channel", default=None)
     p_cap_live.add_argument("--click", action="append", default=None)
+    p_cap_live.add_argument(
+        "--allow-readonly-post-pattern", action="append", dest="allow_readonly_post_patterns", metavar="REGEX",
+        help="Allow POST to URLs matching this regex. Use only for known read-only endpoints. Repeatable.",
+    )
     p_cap_live.add_argument("--scroll-to", default=None)
     p_cap_live.add_argument("--full-page", action="store_true")
     p_cap_live.add_argument("--action-category", default="query")

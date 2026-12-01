@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from docx import Document
 
@@ -14,10 +14,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import EXIT_CONTRACT  # noqa: E402
-from ops.contracts import validate_document  # noqa: E402
-from ops.prd import PrdError, import_prd, list_prds, read_prd_section  # noqa: E402
-from ops.state import init_workspace  # noqa: E402
+from manual_ops_core import EXIT_CONTRACT
+from manual_ops_core.contracts import validate_document
+from manual_ops_core.prd import PrdError, import_prd, list_prds, read_prd_section
+from manual_ops_core.state import init_workspace
 
 
 class PrdTests(unittest.TestCase):

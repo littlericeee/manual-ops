@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
-from pathlib import Path
 import platform
-import site
 import shutil
+import site
 import sys
+from pathlib import Path
 from typing import Any
-
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CORE_MODULES = ("PIL", "docx", "jsonschema", "yaml", "markdown_it", "sqlite3")

@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import shutil
 import sqlite3
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
@@ -17,9 +17,9 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_INTEGRITY  # noqa: E402
-from ops.document import build_section_docx  # noqa: E402
-from ops.release import (  # noqa: E402
+from manual_ops_core import EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_INTEGRITY
+from manual_ops_core.document import build_section_docx
+from manual_ops_core.release import (
     ReleaseContractError,
     ReleaseError,
     RendererUnavailableError,
@@ -30,7 +30,8 @@ from ops.release import (  # noqa: E402
     render_docx_pages,
     stage_candidate_release,
 )
-from ops.state import init_workspace, list_audit_events, next_id, register_scope, upsert_operation  # noqa: E402
+from manual_ops_core.state import init_workspace, list_audit_events, next_id, register_scope, upsert_operation
+
 try:
     from tests.test_contracts import make_operation, make_scope
 except ImportError:
@@ -183,7 +184,7 @@ class ReleaseEngineTests(unittest.TestCase):
             self._stage("REL-20261127-0001")
         self.assertEqual(dup_err.exception.exit_code, EXIT_INTEGRITY)
 
-        with patch("ops.release.shutil.which", return_value=None):
+        with patch("manual_ops_core.release.shutil.which", return_value=None):
             with self.assertRaises(RendererUnavailableError) as ren_err:
                 render_docx_pages(self.docx_file, self.ws / "rendered")
             self.assertEqual(ren_err.exception.exit_code, EXIT_CAPABILITY)
@@ -245,9 +246,8 @@ class ReleaseEngineTests(unittest.TestCase):
                 raise OSError("Simulated crash before pointer switch")
             return real_replace(src, dst)
 
-        with patch("ops.release.os.replace", side_effect=fail_current):
-            with self.assertRaises(OSError):
-                promote_release(self.ws, release_id="REL-20261127-0002")
+        with patch("manual_ops_core.release.os.replace", side_effect=fail_current), self.assertRaises(OSError):
+            promote_release(self.ws, release_id="REL-20261127-0002")
 
         rec1 = recover_release_state(self.ws)
         self.assertEqual(rec1["active_release_id"], "REL-20261127-0001")
@@ -334,10 +334,12 @@ class ReleaseEngineTests(unittest.TestCase):
             removed.append(Path(path))
             return real_rmtree(path, *args, **kwargs)
 
-        with patch("ops.release.scan_directory_detailed", side_effect=RuntimeError("scan failed")), \
-             patch("ops.release.shutil.rmtree", side_effect=record_rmtree):
-            with self.assertRaisesRegex(RuntimeError, "scan failed"):
-                export_public_bundle(self.ws, release_id="REL-20261127-0001", export_dir=export_dir)
+        with (
+            patch("manual_ops_core.release.scan_directory_detailed", side_effect=RuntimeError("scan failed")),
+            patch("manual_ops_core.release.shutil.rmtree", side_effect=record_rmtree),
+            self.assertRaisesRegex(RuntimeError, "scan failed"),
+        ):
+            export_public_bundle(self.ws, release_id="REL-20261127-0001", export_dir=export_dir)
 
         self.assertTrue(export_dir.is_dir())
         self.assertEqual(list(export_dir.iterdir()), [])

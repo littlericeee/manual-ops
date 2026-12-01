@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
@@ -14,9 +13,9 @@ import tempfile
 import unittest
 import venv
 import zipfile
+from pathlib import Path
 
 from tests.test_contracts import make_scope
-
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,7 +64,7 @@ class WheelInstallTests(unittest.TestCase):
             # Setuptools writes build/ and egg-info next to its inputs. Build the
             # working copy in a temporary source tree and test only installed code.
             source = root / "source"
-            for pattern in ("pyproject.toml", "LICENSE", "README.md", "scripts/*.py", "scripts/ops/*.py",
+            for pattern in ("pyproject.toml", "LICENSE", "README.md", "scripts/*.py", "scripts/*/*.py",
                             "contracts/*.json", "contracts/*.yaml", "templates/*/*.docx",
                             "templates/*/*.json", "templates/*/*.md", "vendor/skills/app-docs/SKILL.md",
                             "vendor/skills/app-docs/LICENSE"):
@@ -80,6 +79,9 @@ class WheelInstallTests(unittest.TestCase):
 
             with zipfile.ZipFile(wheel) as archive:
                 members = archive.namelist()
+            assert not any(name.startswith("ops/") for name in members)
+            self.assertIn("manual_ops_core/__init__.py", members)
+            self.assertIn("manual_ops_core/sanitize.py", members)
             self.assertIn("manual_ops.py", members)
             self.assertIn("hook_entry.py", members)
             schema_members = [
@@ -201,9 +203,11 @@ class WheelInstallTests(unittest.TestCase):
                 cwd=root,
             )
             template_smoke = (
-                "from pathlib import Path; import tempfile; "
-                "from ops.templates import get_builtin_profile; from ops.document import build_section_docx; "
-                "root=Path(tempfile.mkdtemp()); md=root/'section.md'; md.write_text('## Purpose\\n\\nText.\\n', encoding='utf-8'); "
+                "from pathlib import Path; import sys; import manual_ops_core; "
+                "from manual_ops_core.templates import get_builtin_profile; "
+                "from manual_ops_core.document import build_section_docx; "
+                "assert Path(manual_ops_core.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()); "
+                "root=Path.cwd(); md=root/'section.md'; md.write_text('## Purpose\\n\\nText.\\n', encoding='utf-8'); "
                 "profile=get_builtin_profile('enterprise-sop', locale='en-US'); "
                 "result=build_section_docx(root, section_title='Installed Template', markdown_files=[md], "
                 "output_docx_path=root/'output.docx', template_profile=profile); "

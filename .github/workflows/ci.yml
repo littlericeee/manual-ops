@@ -10,6 +10,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -17,11 +20,14 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
 
-      - name: Install core dependencies
-        run: python3 -m pip install -e . setuptools
+      - name: Install development dependencies
+        run: python3 -m pip install -e ".[dev]" setuptools
+
+      - name: Lint Python sources
+        run: ruff check scripts tests examples
 
       - name: Build wheel
         run: python3 -m pip wheel . --no-deps -w dist

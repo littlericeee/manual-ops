@@ -5,12 +5,11 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
 from typing import Any
 from urllib.parse import parse_qs, urlparse
-
 
 INITIAL_LIMITS: list[dict[str, Any]] = [
     {
@@ -456,7 +455,7 @@ class DemoStore:
 
 def _make_handler(store: DemoStore) -> type[BaseHTTPRequestHandler]:
     class DemoHandler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
@@ -484,7 +483,7 @@ def _make_handler(store: DemoStore) -> type[BaseHTTPRequestHandler]:
                 return False
             return True
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path == "/":
                 html = _HTML_PAGE.replace("__DEFAULT_MODE__", store.default_mode).encode("utf-8")
@@ -519,7 +518,7 @@ def _make_handler(store: DemoStore) -> type[BaseHTTPRequestHandler]:
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path == "/api/limits":
                 if not self._require_write_mode():
@@ -561,7 +560,7 @@ def _make_handler(store: DemoStore) -> type[BaseHTTPRequestHandler]:
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
-        def do_PUT(self) -> None:  # noqa: N802
+        def do_PUT(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path.startswith("/api/limits/"):
                 if not self._require_write_mode():
@@ -587,7 +586,7 @@ def _make_handler(store: DemoStore) -> type[BaseHTTPRequestHandler]:
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
-        def do_DELETE(self) -> None:  # noqa: N802
+        def do_DELETE(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path.startswith("/api/limits/"):
                 if not self._require_write_mode():

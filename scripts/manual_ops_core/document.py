@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import re
 import tempfile
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from docx import Document
@@ -19,10 +19,10 @@ from docx.shared import Cm, Inches, Length, Pt, RGBColor
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
-from ops import EXIT_CONTRACT, EXIT_INTEGRITY
-from ops.contracts import extract_markdown_claims, validate_document
-from ops.images import ImageIntegrityError, ensure_workspace_relative, sha256_file, verify_png_image
-from ops.templates import TemplateError, get_builtin_profile, resolve_default_templates_dir
+from manual_ops_core import EXIT_CONTRACT, EXIT_INTEGRITY
+from manual_ops_core.contracts import extract_markdown_claims, validate_document
+from manual_ops_core.images import ImageIntegrityError, ensure_workspace_relative, sha256_file, verify_png_image
+from manual_ops_core.templates import TemplateError, get_builtin_profile, resolve_default_templates_dir
 
 MAX_IMAGE_WIDTH_INCHES = 6.0
 _CLAIM_ONLY_COMMENT_RE = re.compile(r"^\s*<!--\s*claim:[^>]*-->\s*$")
@@ -385,7 +385,7 @@ def _apply_profile(doc: Any, profile: dict[str, Any]) -> None:
         if page.get("show_page_numbers"):
             if custom:
                 fields = section.footer._element.xpath(".//w:fldSimple/@w:instr | .//w:instrText/text()")
-                if any(re.search(r"\bPAGE\b", instruction, re.I) for instruction in fields):
+                if any(re.search(r"\bPAGE\b", instruction, re.IGNORECASE) for instruction in fields):
                     continue
             footer = section.footer.add_paragraph() if custom else section.footer.paragraphs[0]
             footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -638,7 +638,8 @@ def build_section_docx(
         headers = ["版本", "日期", "角色", "说明"] if locale == "zh-CN" else ["Version", "Date", "Role", "Description"]
         for index, value in enumerate(headers):
             revision.cell(0, index).text = value
-        values = [doc_version, date.today().isoformat(), role_alias or "-", "Initial release"]
+        description = "初始版本" if locale == "zh-CN" else "Initial release"
+        values = [doc_version, date.today().isoformat(), role_alias or "-", description]
         for index, value in enumerate(values):
             revision.cell(1, index).text = value
         _style_table(revision, profile["table_rules"])
@@ -762,7 +763,7 @@ def build_section_docx(
                 for q_runs in block["paragraphs"]:
                     p = doc.add_paragraph()
                     p.paragraph_format.left_indent = Inches(0.35)
-                    note_label = p.add_run("Note: ")
+                    note_label = p.add_run("说明：" if locale == "zh-CN" else "Note: ")
                     note_label.bold = True
                     render_mixed(doc, q_runs, initial=p, indent=Inches(0.35))
             elif btype == "hr":
@@ -782,9 +783,9 @@ def build_section_docx(
         )
         gap_table = doc.add_table(rows=1, cols=2)
         gap_table.style = "Table Grid"
-        hdr = gap_table.rows[0].cells
-        hdr[0].paragraphs[0].add_run("Operation ID").bold = True
-        hdr[1].paragraphs[0].add_run("Gap Description").bold = True
+        gap_headers = ("操作 ID", "缺口说明") if locale == "zh-CN" else ("Operation ID", "Gap Description")
+        for cell, label in zip(gap_table.rows[0].cells, gap_headers):
+            cell.paragraphs[0].add_run(label).bold = True
         for entry in gaps:
             row_cells = gap_table.add_row().cells
             row_cells[0].paragraphs[0].add_run(str(entry.get("operation_id", "")))

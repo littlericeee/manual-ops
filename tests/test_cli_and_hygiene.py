@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import yaml
@@ -16,7 +16,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops import EXIT_CONTRACT, EXIT_OK, EXIT_SANITIZE
+from manual_ops_core import EXIT_CONTRACT, EXIT_OK, EXIT_SANITIZE
+
 try:
     from tests.test_contracts import make_scope
 except ImportError:
@@ -46,11 +47,13 @@ class CliAndHygieneTests(unittest.TestCase):
         self.assertTrue(payload["vendored_skills"]["app-docs"]["license_present"])
 
     def test_renderer_requires_both_conversion_stages(self):
-        from ops.doctor import collect_capabilities
+        from manual_ops_core.doctor import collect_capabilities
         for programs, pymupdf, ready in (({"soffice"}, False, False), ({"pdftoppm"}, True, False),
                                          ({"soffice"}, True, True), ({"libreoffice", "pdftoppm"}, False, True)):
-            with patch("ops.doctor.shutil.which", side_effect=lambda name: name if name in programs else None), \
-                 patch("ops.doctor.importlib.util.find_spec", side_effect=lambda name: object() if name == "pymupdf" and pymupdf else None):
+            with (
+                patch("manual_ops_core.doctor.shutil.which", side_effect={name: name for name in programs}.get),
+                patch("manual_ops_core.doctor.importlib.util.find_spec", side_effect={"pymupdf": pymupdf or None}.get),
+            ):
                 self.assertEqual(collect_capabilities()["layout_qa_renderer_ready"], ready)
 
     def test_validate_cli_exit_codes(self) -> None:

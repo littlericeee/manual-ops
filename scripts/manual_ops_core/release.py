@@ -2,23 +2,24 @@
 
 from __future__ import annotations
 
-from contextlib import closing
-from datetime import datetime, timezone
 import importlib.util
 import json
 import os
-from pathlib import Path
 import platform
 import shutil
 import sqlite3
 import subprocess
 import tempfile
-from typing import Any, Callable
+from collections.abc import Callable
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
-from ops import CONTRACT_VERSION, EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_INTEGRITY, workspace_locked
-from ops.contracts import validate_document
-from ops.images import ImageIntegrityError, ensure_workspace_relative, sha256_file, verify_png_image
-from ops.sanitize import scan_directory_detailed
+from manual_ops_core import CONTRACT_VERSION, EXIT_CAPABILITY, EXIT_CONTRACT, EXIT_INTEGRITY, workspace_locked
+from manual_ops_core.contracts import validate_document
+from manual_ops_core.images import ImageIntegrityError, ensure_workspace_relative, sha256_file, verify_png_image
+from manual_ops_core.sanitize import scan_directory_detailed
 
 
 class ReleaseError(Exception):
@@ -40,7 +41,7 @@ class RendererUnavailableError(ReleaseError):
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _json_dumps(payload: Any) -> str:

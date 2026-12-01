@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import copy
 import hashlib
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
@@ -16,8 +16,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from ops.contracts import validate_document
-from ops.images import (
+from manual_ops_core.contracts import validate_document
+from manual_ops_core.images import (
     ImageIntegrityError,
     attach_derived_image,
     ensure_workspace_relative,
@@ -27,6 +27,7 @@ from ops.images import (
     validate_field_boxes,
     verify_png_image,
 )
+
 try:
     from tests.test_contracts import make_evidence
 except ImportError:
@@ -239,7 +240,7 @@ class ImageTests(unittest.TestCase):
 
     def test_unsupported_links_fallback_and_dangling_symlink(self):
         import errno
-        with patch("ops.images.os.link", side_effect=OSError(errno.EOPNOTSUPP, "unavailable")):
+        with patch("manual_ops_core.images.os.link", side_effect=OSError(errno.EOPNOTSUPP, "unavailable")):
             self.assertEqual(self.process()["sha256"], sha256_file(self.output))
         link = self.workspace / "alias.png"
         link.symlink_to(self.workspace / "absent.png")
@@ -249,7 +250,7 @@ class ImageTests(unittest.TestCase):
         self.assertFalse(link.exists())
 
     def test_detects_raw_tampering_during_processing(self) -> None:
-        from ops import images
+        from manual_ops_core import images
         verify = images.verify_png_image
 
         def tamper(path):
@@ -259,9 +260,11 @@ class ImageTests(unittest.TestCase):
                     changed.save(self.raw)
             return result
 
-        with patch("ops.images.verify_png_image", side_effect=tamper):
-            with self.assertRaisesRegex(ImageIntegrityError, "changed"):
-                self.process()
+        with (
+            patch("manual_ops_core.images.verify_png_image", side_effect=tamper),
+            self.assertRaisesRegex(ImageIntegrityError, "changed"),
+        ):
+            self.process()
 
     def test_fractional_annotation_at_last_pixel_with_zero_padding(self) -> None:
         self.process(annotations=[annotation(x=99.75, y=99.75, width=0.25, height=0.25)], pad_px=0)

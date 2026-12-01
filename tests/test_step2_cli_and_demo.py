@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -19,9 +19,11 @@ if str(SCRIPTS_DIR) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from manual_ops_core import EXIT_OK, EXIT_POLICY
+from manual_ops_core.capture import has_playwright
+
 from examples.demo.app import create_server
-from ops import EXIT_OK, EXIT_POLICY
-from ops.capture import has_playwright
+
 try:
     from tests.test_contracts import make_evidence, make_operation, make_scope
 except ImportError:
@@ -35,6 +37,7 @@ class Step2CliAndDemoTests(unittest.TestCase):
     @unittest.skipUnless(has_playwright(), "playwright not installed")
     def test_limit_table_and_detail_display_literal_text(self):
         from playwright.sync_api import sync_playwright
+
         from examples.demo.app import _HTML_PAGE, INITIAL_LIMITS
 
         row = {**INITIAL_LIMITS[0], "id": "sample's-limit", "counterparty": "Demo <b>group</b>",
